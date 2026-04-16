@@ -1,0 +1,5 @@
+<?jelly escape-by-default='true'?>
+<div>
+  Moole Security — add “Moole Token” credentials in <b>Manage Jenkins → Credentials</b>,
+  then use the “Invoke Moole Security task” build step in a Freestyle job.
+</div>
