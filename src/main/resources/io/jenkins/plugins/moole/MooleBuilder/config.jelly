@@ -1,0 +1,140 @@
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:f="/lib/form">
+  <f:section title="Invoke Moole Security task">
+    <div id="moole-root">
+
+      <!-- When issues are found (radios bound to enum) -->
+      <f:entry title="When issues are found">
+        <f:radio name="onIssuesFound" value="CONTINUE"
+                 title="Let the build continue"
+                 checked="${instance == null or instance.onIssuesFound == null or instance.onIssuesFound.toString() == 'CONTINUE'}"/>
+        <f:radio name="onIssuesFound" value="FAIL"
+                 title="Fail the build"
+                 checked="${instance != null and instance.onIssuesFound != null and instance.onIssuesFound.toString() == 'FAIL'}"/>
+      </f:entry>
+
+      <!-- Severity threshold (only when FAIL) -->
+      <f:entry title="Severity threshold" id="moole-severity-row"
+               help="/plugin/mytool-security/help-severity.html">
+        <f:select field="severityThreshold"/>
+      </f:entry>
+
+      <f:entry title="Fail the build if errors occur">
+        <f:checkbox field="failBuildOnErrors"/>
+      </f:entry>
+
+      <f:entry title="Monitor project on build">
+        <f:checkbox field="monitorOnBuild"/>
+      </f:entry>
+
+      <!-- Moole credential -->
+      <f:entry title="Access token (PAT or Project Token)">
+        <f:select field="credentialsId" id="moole-cred-select"/>
+        <f:help>
+          Add credentials in <b>Manage Jenkins &#187; Credentials</b>
+          as “Moole Token (PAT or Project Token)”.
+        </f:help>
+      </f:entry>
+
+      <!-- PAT path: plain textbox -->
+      <div id="moole-projectname-row" style="display:none">
+        <f:entry title="Project (PAT only)">
+          <f:textbox field="projectName"/>
+        </f:entry>
+      </div>
+
+      <!-- Project token: dropdown (hidden by default) -->
+      <div id="moole-projectid-row" style="display:none">
+        <f:entry title="Project (Project token)">
+          <f:select field="projectId" fillDependsOn="credentialsId"/>
+        </f:entry>
+      </div>
+
+      <!-- Environment; now also depends on projectId -->
+      <f:entry title="Environment">
+        <f:select field="environment" fillDependsOn="credentialsId projectName projectId"/>
+        <f:help>Leave blank to default to <b>DEV</b>.</f:help>
+      </f:entry>
+
+    </div>
+  </f:section>
+
+  <script><![CDATA[
+  (function () {
+    function rootUrl() {
+      var h = document.querySelector("head");
+      return (h && h.getAttribute("data-rooturl")) || "";
+    }
+
+    // Show severity only when FAIL selected
+    function toggleSeverity() {
+      var fail = document.querySelector("input[name$='onIssuesFound'][value='FAIL']");
+      var row  = document.getElementById("moole-severity-row");
+      if (!fail || !row) return;
+      row.style.display = fail.checked ? "" : "none";
+    }
+
+     function showRow(rowId, show) {
+    const row = document.getElementById(rowId);
+    if (!row) {
+      console.warn("[Moole] showRow: element not found:", rowId);
+      return;
+    }
+    row.style.display = show ? "block" : "none";
+   }
+
+    // Toggle PAT textbox vs Project-token dropdown based on credential type
+    function refreshProjectVisibility() {
+      var sel = document.getElementById("moole-cred-select");
+      if (!sel) return;
+
+      // default: hide both until we know the type
+      showRow("moole-projectname-row", false);
+      showRow("moole-projectid-row",   false);
+
+      var id = sel.value;
+      if (!id) return;
+
+      var xhr = new XMLHttpRequest();
+      xhr.onload = function () {
+        var t = (xhr.responseText || "").trim(); // "PAT" | "PROJECT_TOKEN"
+        console.log("token",t)
+        if (t === "PAT") {
+          showRow("moole-projectname-row", true);
+          showRow("moole-projectid-row",   false);
+        } else if (t === "PROJECT_TOKEN") {
+          showRow("moole-projectname-row", false);
+          showRow("moole-projectid-row",   true);
+        } else {
+          showRow("moole-projectname-row", false);
+          showRow("moole-projectid-row",   false);
+        }
+      };
+      xhr.onerror = function () {
+        showRow("moole-projectname-row", false);
+        showRow("moole-projectid-row",   false);
+      };
+      xhr.open(
+        "GET",
+        rootUrl() + "/descriptorByName/io.jenkins.plugins.moole.MooleBuilder/fetchCredType"
+          + "?credentialsId=" + encodeURIComponent(id),
+        true
+      );
+      xhr.send();
+    }
+
+    document.addEventListener("change", function(e){
+      if (e.target && e.target.matches("input[name$='onIssuesFound']")) {
+        toggleSeverity();
+      } else if (e.target && e.target.id === "moole-cred-select") {
+        refreshProjectVisibility();
+      }
+    });
+
+    window.addEventListener("load", function () {
+      toggleSeverity();
+      refreshProjectVisibility();
+    });
+  })();
+  ]]></script>
+</j:jelly>

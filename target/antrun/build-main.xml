@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="maven-antrun-" default="main">
+  <target name="main">
+    <mkdir dir="/Users/skp19810/workspace/mytool-jenkins-plugin/target/tmp" />
+  </target>
+</project>
