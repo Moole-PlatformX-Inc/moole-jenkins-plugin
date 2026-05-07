@@ -3,7 +3,7 @@ Group-Id: io.jenkins.plugins
 Artifact-Id: moole-security-tool-jenkins
 Short-Name: moole-security-tool-jenkins
 Long-Name: Moole Security
-Url: https://example.com/mytool
+Url: https://github.com/moole-ai/moole-jenkins-plugin
 Plugin-Version: 1.0.1
 Hudson-Version: 2.479.3
 Jenkins-Version: 2.479.3
@@ -16,16 +16,21 @@ Plugin-ScmConnection: scm:git:https://github.com/jenkinsci/plugin-pom.gi
 Plugin-ScmTag: plugin-5.18
 Plugin-ScmUrl: https://github.com/jenkinsci/plugin-pom/moole-security-to
  ol-jenkins
-Libraries: /Users/skp19810/workspace/mytool-jenkins-plugin/src/main/reso
- urces,/Users/skp19810/workspace/mytool-jenkins-plugin/target/classes,/U
- sers/skp19810/.m2/repository/io/jenkins/test/fips/fips-bundle-test/27.v
- a_f689db_8c5ea_/fips-bundle-test-27.va_f689db_8c5ea_.jar,/Users/skp1981
- 0/.m2/repository/org/apache/commons/commons-lang3/3.18.0/commons-lang3-
- 3.18.0.jar,/Users/skp19810/.m2/repository/org/jenkins-ci/annotation-ind
- exer/1.17/annotation-indexer-1.17.jar,/Users/skp19810/.m2/repository/or
- g/jenkins-ci/symbol-annotation/1.25/symbol-annotation-1.25.jar,/Users/s
- kp19810/.m2/repository/org/kohsuke/metainf-services/metainf-services/1.
- 11/metainf-services-1.11.jar
-Resource-Path: /Users/skp19810/workspace/mytool-jenkins-plugin/src/main/
- webapp
+Implementation-Build: 1f8a78df3660c759cbd40154897e00f1a46a8ca2
+Libraries: /Users/skp19810/workspace/moole-jenkins-plugin/src/main/resou
+ rces,/Users/skp19810/workspace/moole-jenkins-plugin/target/classes,/Use
+ rs/skp19810/.m2/repository/commons-codec/commons-codec/1.17.1/commons-c
+ odec-1.17.1.jar,/Users/skp19810/.m2/repository/commons-io/commons-io/2.
+ 17.0/commons-io-2.17.0.jar,/Users/skp19810/.m2/repository/io/jenkins/te
+ st/fips/fips-bundle-test/27.va_f689db_8c5ea_/fips-bundle-test-27.va_f68
+ 9db_8c5ea_.jar,/Users/skp19810/.m2/repository/org/apache/commons/common
+ s-compress/1.26.2/commons-compress-1.26.2.jar,/Users/skp19810/.m2/repos
+ itory/org/apache/commons/commons-lang3/3.18.0/commons-lang3-3.18.0.jar,
+ /Users/skp19810/.m2/repository/org/jenkins-ci/annotation-indexer/1.17/a
+ nnotation-indexer-1.17.jar,/Users/skp19810/.m2/repository/org/jenkins-c
+ i/symbol-annotation/1.25/symbol-annotation-1.25.jar,/Users/skp19810/.m2
+ /repository/org/kohsuke/metainf-services/metainf-services/1.11/metainf-
+ services-1.11.jar
+Resource-Path: /Users/skp19810/workspace/moole-jenkins-plugin/src/main/w
+ ebapp
 

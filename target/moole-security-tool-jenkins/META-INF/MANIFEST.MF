@@ -1,6 +1,6 @@
 Manifest-Version: 1.0
 Created-By: Maven Archiver 3.6.3
-Build-Jdk-Spec: 24
+Build-Jdk-Spec: 21
 Specification-Title: Moole Security
 Specification-Version: 1.0
 Implementation-Title: Moole Security
@@ -9,7 +9,7 @@ Group-Id: io.jenkins.plugins
 Artifact-Id: moole-security-tool-jenkins
 Short-Name: moole-security-tool-jenkins
 Long-Name: Moole Security
-Url: https://example.com/mytool
+Url: https://github.com/moole-ai/moole-jenkins-plugin
 Plugin-Version: 1.0.1
 Hudson-Version: 2.479.3
 Jenkins-Version: 2.479.3
@@ -22,4 +22,5 @@ Plugin-ScmConnection: scm:git:https://github.com/jenkinsci/plugin-pom.gi
 Plugin-ScmTag: plugin-5.18
 Plugin-ScmUrl: https://github.com/jenkinsci/plugin-pom/moole-security-to
  ol-jenkins
+Implementation-Build: 1f8a78df3660c759cbd40154897e00f1a46a8ca2
 

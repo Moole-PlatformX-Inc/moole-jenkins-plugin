@@ -1,1 +1,29 @@
+# Maven build output
+target/
+
+# Jenkins hpi:run runtime data
+work/
+
+# IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Eclipse
+.project
+.classpath
+.settings/
+bin/
+
+# VS Code
+.vscode/
+
+# OS junk
 .DS_Store
+Thumbs.db
+__MACOSX/
+
+# Build/test logs
+*.log

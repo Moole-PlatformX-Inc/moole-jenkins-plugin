@@ -3,11 +3,11 @@ package io.jenkins.plugins.moole;
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.CredentialsProvider;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
+import com.cloudbees.plugins.credentials.domains.DomainRequirement;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import hudson.*;
-import hudson.console.HyperlinkNote;
 import hudson.model.*;
 import hudson.plugins.git.Branch;
 import hudson.plugins.git.GitSCM;
@@ -15,28 +15,29 @@ import hudson.plugins.git.Revision;
 import hudson.plugins.git.UserRemoteConfig;
 import hudson.plugins.git.util.BuildData;
 import hudson.scm.SCM;
+import hudson.security.ACL;
 import hudson.tasks.BuildStepDescriptor;
 import hudson.tasks.Builder;
-import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
-import io.jenkins.plugins.moole.credentials.MooleToken;
+import io.jenkins.plugins.moole.api.MooleApiClient;
+import io.jenkins.plugins.moole.api.MooleApiException;
+import io.jenkins.plugins.moole.api.WorkspaceArchiver;
+import io.jenkins.plugins.moole.api.dto.ScanSubmitRequest;
+import io.jenkins.plugins.moole.api.dto.ScanSubmitResponse;
+import io.jenkins.plugins.moole.config.MooleProperties;
+import io.jenkins.plugins.moole.credentials.MooleApiToken;
+import io.jenkins.plugins.moole.event.ConsoleEventHandler;
+import io.jenkins.plugins.moole.event.ScanState;
 import io.jenkins.plugins.moole.model.EnvOption;
 import io.jenkins.plugins.moole.model.ProjectOption;
 import io.jenkins.plugins.moole.model.RepoDetails;
-import io.jenkins.plugins.moole.model.ScanResult;
+import io.jenkins.plugins.moole.model.ScanSummary;
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildStep;
-import net.sf.json.JSONArray;
-import net.sf.json.JSONObject;
-import org.apache.commons.lang3.tuple.Pair;
 import org.jenkinsci.Symbol;
 import org.kohsuke.stapler.*;
-import hudson.security.ACL;
-import com.cloudbees.plugins.credentials.domains.DomainRequirement;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.PrintStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -44,513 +45,340 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
-
-import java.io.IOException;
-import java.util.Collections;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public class MooleBuilder extends Builder implements SimpleBuildStep {
 
-
     private static final Logger LOG = Logger.getLogger(MooleBuilder.class.getName());
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private String credentialsId;
-    private String projectName;
-    private static final List<String> PRIORITY = Arrays.asList(
-            "pom.xml", "build.gradle", "package.json", "go.mod", "composer.json"
-    );
-    private static final URI MYTOOL_API_URI = URI.create("http://34.36.241.194:80/api/scanner/ci-cd/scan");
-    private static final URI MOOLE_ENV_API = URI.create("http://34.36.241.194:80/api/resource/management/project/listProjectEnvs");
-    private static final java.net.URI MOOLE_PROJECTS_API = URI.create("http://34.36.241.194:80/api/resource/management/api-user/listProjects");
-    private boolean failBuildOnErrors = true;
-    private boolean monitorOnBuild = true;
+    private static final Set<String> ALLOWED_SEVERITIES =
+            Set.of("low", "medium", "high", "critical");
+
     public enum IssuesAction { CONTINUE, FAIL }
-    private String severityThreshold = "high";
-    private String environment = "DEV";
+
+    private String credentialsId;
     private String projectId;
-
-
-
-    public String getProjectId() { return projectId; }
-    public String getEnvironment() {
-        // always hand back a non-empty value
-        String v = Util.fixEmptyAndTrim(environment);
-        return v != null ? v : "DEV";
-    }
-
+    private String environment = "DEV";
+    private String scaSeverityThreshold = "high";
+    private String sastSeverityThreshold = "high";
+    private boolean failBuildOnErrors = true;
     private IssuesAction onIssuesFound = IssuesAction.CONTINUE;
-
-    public IssuesAction getOnIssuesFound() { return onIssuesFound; }
-
-    @DataBoundSetter
-    public void setOnIssuesFound(IssuesAction onIssuesFound) {
-        LOG.log(Level.INFO, "setOnIssuesFound called with {0}", onIssuesFound);
-        this.onIssuesFound = (onIssuesFound != null) ? onIssuesFound : IssuesAction.CONTINUE;
-    }
-    List<DomainRequirement> dr = Collections.<DomainRequirement>emptyList();
 
     @DataBoundConstructor
     public MooleBuilder() {}
 
+    // ---- Getters ----
     public String getCredentialsId() { return credentialsId; }
-    public String getProjectName() { return projectName; }
+    public String getProjectId() { return projectId; }
+    public String getEnvironment() {
+        String v = Util.fixEmptyAndTrim(environment);
+        return v != null ? v : "DEV";
+    }
+    public String getScaSeverityThreshold()  { return scaSeverityThreshold; }
+    public String getSastSeverityThreshold() { return sastSeverityThreshold; }
     public boolean isFailBuildOnErrors() { return failBuildOnErrors; }
-    public boolean isMonitorOnBuild() { return monitorOnBuild; }
-    public String getSeverityThreshold() { return severityThreshold; }
+    public IssuesAction getOnIssuesFound() { return onIssuesFound; }
 
+    // ---- Setters ----
     @DataBoundSetter
-    public void setCredentialsId(String credentialsId) { this.credentialsId = credentialsId; }
-
+    public void setCredentialsId(String credentialsId) {
+        this.credentialsId = Util.fixEmptyAndTrim(credentialsId);
+    }
+    @DataBoundSetter
+    public void setProjectId(String projectId) {
+        this.projectId = Util.fixEmptyAndTrim(projectId);
+    }
     @DataBoundSetter
     public void setEnvironment(String environment) {
         String v = Util.fixEmptyAndTrim(environment);
         this.environment = (v != null) ? v : "DEV";
     }
-
     @DataBoundSetter
-    public void setProjectId(String projectId) { this.projectId = hudson.Util.fixEmptyAndTrim(projectId); }
-
+    public void setScaSeverityThreshold(String v) {
+        this.scaSeverityThreshold = sanitizeSeverity(v);
+    }
     @DataBoundSetter
-    public void setProjectName(String projectName) { this.projectName = projectName; }
-
+    public void setSastSeverityThreshold(String v) {
+        this.sastSeverityThreshold = sanitizeSeverity(v);
+    }
     @DataBoundSetter
-    public void setFailBuildOnErrors(boolean failBuildOnErrors) { this.failBuildOnErrors = failBuildOnErrors; }
-
+    public void setFailBuildOnErrors(boolean failBuildOnErrors) {
+        this.failBuildOnErrors = failBuildOnErrors;
+    }
     @DataBoundSetter
-    public void setMonitorOnBuild(boolean monitorOnBuild) { this.monitorOnBuild = monitorOnBuild; }
-
-    @DataBoundSetter
-    public void setSeverityThreshold(String severityThreshold) { this.severityThreshold = severityThreshold; }
-
-    @Deprecated
-    @DataBoundSetter
-    public void setLetBuildContinue(boolean b) {
-        LOG.log(Level.INFO, "setLetBuildContinue called with {0}", b);
-        onIssuesFound = b ? IssuesAction.CONTINUE : IssuesAction.FAIL;
+    public void setOnIssuesFound(IssuesAction onIssuesFound) {
+        this.onIssuesFound = (onIssuesFound != null) ? onIssuesFound : IssuesAction.CONTINUE;
     }
 
-    @Deprecated
-    public boolean isLetBuildContinue() { return onIssuesFound != IssuesAction.FAIL; }
-
-    private static final String RESET = "\u001B[0m";
-    private static String ansi(String code) { return "\u001B[" + code + "m"; }
-    private static final String BOLD = ansi("1");
-    private static final String DIM  = ansi("2");
-    private static final String RED  = ansi("31");
-    private static final String YEL  = ansi("33");
-    private static final String GRN  = ansi("32");
-    private static final String CYN  = ansi("36");
-    private static final String BGRED= ansi("41");
-    private static final String BGGN = ansi("42");
-
-    private static String c(String color, String s){ return color + s + RESET; }
-    private static String b(String s){ return BOLD + s + RESET; }
-
-    private static final java.util.regex.Pattern ANSI_RX =
-            java.util.regex.Pattern.compile("\u001B\\[[;\\d]*m");
-    private static int visLen(String s){ return ANSI_RX.matcher(s).replaceAll("").length(); }
-    private static void headline(hudson.model.TaskListener l, String msg) {
-        l.getLogger().println(c(CYN, "› ") + b(msg));
-    }
-    private static void printBox(hudson.model.TaskListener l, java.util.List<String> lines) {
-        // Unicode borders (fallback to ASCII if terminal can’t display)
-        String H="─", V="│", TL="┏", TR="┓", BL="┗", BR="┛";
-        try { "┏".codePointAt(0); } catch (Throwable t) { H="-"; V="|"; TL="+"; TR="+"; BL="+"; BR="+"; }
-
-        int width = 0;
-        for (String s : lines) width = Math.max(width, visLen(s));
-        width = Math.max(width, 40); // minimum width
-        String top = TL + H.repeat(width + 2) + TR;
-        String bot = BL + H.repeat(width + 2) + BR;
-
-        java.io.PrintStream out = l.getLogger();
-        out.println(c(CYN, top));
-        for (String s : lines) {
-            int pad = width - visLen(s);
-            out.println(c(CYN, V + " ") + s + " ".repeat(Math.max(0, pad)) + c(CYN, " " + V));
-        }
-        out.println(c(CYN, bot));
+    private static String sanitizeSeverity(String v) {
+        if (v == null) return "high";
+        String t = v.trim().toLowerCase(Locale.ROOT);
+        return ALLOWED_SEVERITIES.contains(t) ? t : "high";
     }
 
-    // Clickable link
-    private static void printLink(TaskListener listener, String url, String label) {
-        listener.getLogger().println(HyperlinkNote.encodeTo(url, label));
+    // ---- URI / timeout helpers ----
+    private static URI uri(String pathPropertyKey) {
+        String base = MooleProperties.getRequired("baseUrl");
+        String path = MooleProperties.getRequired(pathPropertyKey);
+        return URI.create(base + path);
     }
+
+    private static Duration connectTimeout() {
+        return Duration.ofSeconds(MooleProperties.getInt("connectTimeoutSeconds", 20));
+    }
+
+    private static Duration readTimeout() {
+        return Duration.ofSeconds(MooleProperties.getInt("readTimeoutSeconds", 60));
+    }
+
+    private static Duration streamTimeout() {
+        int minutes = MooleProperties.getInt("scanTimeoutMinutes", 10);
+        return Duration.ofMinutes(minutes);
+    }
+
+    // ============================================================
+    // perform — the orchestrator
+    // ============================================================
 
     @Override
-    public void perform(Run<?, ?> run, FilePath workspace, Launcher launcher, TaskListener listener) throws InterruptedException, IOException {
+    public void perform(Run<?, ?> run, FilePath workspace, Launcher launcher, TaskListener listener)
+            throws InterruptedException, IOException {
 
-        headline(listener, "Starting Moole Security Scanner tool…");
+        listener.getLogger().println(cyan("› ") + bold("Starting Moole Security Scanner…"));
 
+        // --- 1. Validate config + resolve credentials ---
         if (credentialsId == null || credentialsId.isEmpty()) {
-            listener.error("No credentials selected.");
-            throw new IOException("Missing credentialsId");
+            throw new AbortException("[Moole] No credentials selected.");
+        }
+        if (projectId == null || projectId.isEmpty()) {
+            throw new AbortException("[Moole] No project selected.");
         }
 
-        LOG.log(Level.INFO, "perform(): effective onIssuesFound = {0}", onIssuesFound);
-
-        MooleToken cred = CredentialsProvider.findCredentialById(
-                credentialsId,
-                MooleToken.class,
-                run,   // <-- context is the Run, so Jenkins figures out permissions/ACL
-                dr
-        );
+        MooleApiToken cred = CredentialsProvider.findCredentialById(
+                credentialsId, MooleApiToken.class, run, Collections.emptyList());
         if (cred == null) {
-            listener.error("Could not find Moole credentials with id: " + credentialsId);
-            throw new IOException("Credentials not found");
+            throw new AbortException("[Moole] Could not find Moole API token with id: "
+                    + credentialsId);
         }
-        TokenType type = cred.getTokenType();
-        //listener.getLogger().println("Environment: " + getEnvironment());
+        String apiToken = cred.getSecret().getPlainText();
 
-        String buildFile = detectRootBuildFiles(workspace);
-        if (buildFile==null) {
-            headline(listener, "No recognized root-level build files found.");
-        } else {
-            listener.getLogger().println(
-                    c(CYN, "› ") + "Detected root build file: " + b(buildFile)
-            );
-            FilePath target = workspace.child(buildFile);
-            String content = null; // cap at 256 KB for safety
-            try {
-                content = readTextFile(target, 256 * 1024);
-            } catch (Exception e) {
-                throw new RuntimeException(e);
-            }
-            String contentB64 = Base64.getEncoder()
-                    .encodeToString(content.getBytes(StandardCharsets.UTF_8));
+        // --- 2. Resolve repo metadata ---
+        RepoDetails repo = resolveRepoDetails(run, listener);
+        listener.getLogger().println("[Moole] Repo   : " + nullSafe(repo.repoUrl()));
+        listener.getLogger().println("[Moole] Branch : " + nullSafe(repo.branch()));
+        listener.getLogger().println("[Moole] Commit : " + nullSafe(repo.commit()));
 
-            // pull the secret safely
-            String tokenPlain = cred.getSecret().getPlainText(); // DO NOT log this
-            RepoDetails repo = resolveRepoDetails(run, listener);
-            listener.getLogger().println("[Moole] Repo   : " + (repo.repoUrl()!=null?repo.repoUrl():"(none)"));
-            listener.getLogger().println("[Moole] Branch : " + repo.branch());
-            listener.getLogger().println("[Moole] Commit : " + repo.commit());
-            String body = buildRequestJson(buildFile, contentB64, getEnvironment(), type, tokenPlain,
-                    repo.repoUrl(), repo.branch(),
-                    (type == TokenType.PAT ? getProjectName() : null),
-                    (type == TokenType.PROJECT_TOKEN ? getProjectId() : null));
-            try {
-                String response = postJson(MYTOOL_API_URI, body, listener);
-                ScanResult resultsFromScanner = computeTotalsFromApiJson(response);
-
-                List<String> box = new java.util.ArrayList<>();
-                box.add(b("Moole Security — Summary"));
-                //box.add("Environment   : " + b(getEnvironment().));
-                box.add("Repository    : " + (repo.repoUrl() != null ? repo.repoUrl() : "(none)"));
-                box.add("Branch        : " + (repo.branch()!= null ? repo.branch(): "(unknown)"));
-                box.add("Packages      : " + b(String.valueOf(resultsFromScanner.getTotalPackages())));
-                box.add("Vulnerabilities: " + b(String.valueOf(resultsFromScanner.getTotalUniqueVulns())));
-                box.add("Severity      : " +
-                        c(RED, "Critical=" + resultsFromScanner.getCritical()) + "  " +
-                        c(RED, "High="     + resultsFromScanner.getHigh())     + "  " +
-                        c(YEL, "Medium="   + resultsFromScanner.getMedium())   + "  " +
-                        c(GRN, "Low="      + resultsFromScanner.getLow())
-                );
-
-                printBox(listener, box);
-
-                String reportUrl = extractReportUrl(response);
-                if (reportUrl != null && !reportUrl.isBlank()) {
-                    listener.getLogger().print("[Moole] Report: ");
-                    printLink(listener, reportUrl, b("Open full report"));
-                }
-
-                boolean failMode = (onIssuesFound == IssuesAction.FAIL);
-                if (failMode && meetsThreshold(resultsFromScanner, getSeverityThreshold())) {
-                    listener.getLogger().println(c(BGRED + BOLD, "  FAIL  ") + " Threshold '" + getSeverityThreshold() + "' met" + RESET);
-                    throw new hudson.AbortException("[Moole] Severity threshold '" + getSeverityThreshold() + "' met. Failing build.");
-                }
-
-            }catch (AbortException ae) {
-                // do NOT swallow – rethrow so Jenkins marks FAILURE
-                throw ae;
-
-            }
-            catch (Exception ex) {
-                listener.error("[Moole] Build failed: " + ex.getMessage());
-                if (failBuildOnErrors) {
-                    throw new AbortException("Moole Security Build Failed: " + ex.getMessage());
-                }
-            }
-
+        if (workspace == null) {
+            throw new AbortException("[Moole] No workspace available for scanning.");
         }
-    }
 
-    private String detectRootBuildFiles(FilePath ws) throws IOException, InterruptedException {
-        if (ws == null) return null;
-
-        for (String name : PRIORITY) {
-            FilePath filePath = ws.child(name);
-            if (filePath.exists() && !filePath.isDirectory()) {
-                return name;
-            }
-        }
-        return null;
-    }
-
-    private String readTextFile(FilePath file, long maxBytes) throws Exception {
-        if (!file.exists() || file.isDirectory()) return "";
-        long size = 0L;
-        try (InputStream in = file.read(); ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192];
-            int r;
-            while ((r = in.read(buf)) != -1) {
-                if (maxBytes > 0 && size + r > maxBytes) {
-                    int keep = (int)(maxBytes - size);
-                    if (keep > 0) bos.write(buf, 0, keep);
-                    size = maxBytes;
-                    break;
-                }
-                bos.write(buf, 0, r);
-                size += r;
-            }
-            String text = bos.toString(StandardCharsets.UTF_8.name());
-            if (maxBytes > 0 && file.length() > maxBytes) {
-                text += "\n[MyTool] --- content truncated to " + maxBytes + " bytes (file is "
-                        + file.length() + " bytes) ---";
-            }
-            return text;
-        }
-    }
-
-    private String buildRequestJson(String buildFileName,
-                                    String contentB64,
-                                    String environment,
-                                    TokenType tokenType,
-                                    String tokenPlain,
-                                    String repoUrl,
-                                    String branch,
-                                    String projectNameOrNull,
-                                    String projectIdOrNull) {
-        JSONObject body = new JSONObject();
-        body.put("buildFile", buildFileName);
-        body.put("buildFileContent", contentB64);
-        body.put("envId", environment);
-        body.put("tool","JENKINS");
-        body.put("repoUrl",repoUrl);
-        body.put("branch",branch);
-
-        if (tokenType == TokenType.PROJECT_TOKEN) {
-            body.put("projectToken", tokenPlain);
-            body.put("projectId", projectIdOrNull);
-        } else { // PAT
-            body.put("pat", tokenPlain);
-            body.put("projectId", projectNameOrNull); // may be null; becomes JSON null
-        }
-        return body.toString(); // proper JSON
-    }
-
-    private String postJson(URI uri, String json, TaskListener listener) throws Exception {
-        HttpClient http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(20))
-                .build();
-
-        HttpRequest req = HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(60))
-                .header("Content-Type", "application/json")
-                .header("User-Agent", "mytool-jenkins-plugin")
-                .header("x-api-key","AbCdEfGh123456")
-                .POST(HttpRequest.BodyPublishers.ofString(json))
-                .build();
-
-        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-        //listener.getLogger().println("[MyTool] API response status: " + resp.statusCode());
-        String body = resp.body();
-        if (body != null && !body.isEmpty()) {
-            String out = body.length() > 2000 ? (body.substring(0, 2000) + "…(truncated)") : body;
-            //listener.getLogger().println("[MyTool] API response body: " + out);
-        }
-        return resp.body();
-    }
-    private String extractReportUrl(String json) {
-        if (json == null || json.isBlank()) return null;
-        try {
-            ObjectMapper mapper = new ObjectMapper();
-            JsonNode root = mapper.readTree(json);
-            if (root != null && root.isObject()) {
-                JsonNode u = root.get("generatedReportUri");
-                if (u != null && u.isTextual()) return u.asText();
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-
-    private ScanResult computeTotalsFromApiJson(String json) {
-        if (json == null || json.isBlank()) return new ScanResult(0,0,0,0,0,0);
+        // --- 3. Archive workspace + run scan with try/finally cleanup ---
+        FilePath tarball = null;
+        ScanState state = new ScanState();
 
         try {
-            JsonNode root = MAPPER.readTree(json);
-            if (root == null || !root.isObject()) return new ScanResult(0,0,0,0,0,0);
+            listener.getLogger().println(cyan("› ") + "Archiving workspace…");
+            tarball = WorkspaceArchiver.archive(workspace);
+            listener.getLogger().println(cyan("› ") + "Archive ready (" + tarball.length()
+                    + " bytes compressed)");
 
-            // 1) cves[]: direct counts
-            JsonNode cves = root.path("cves");
-            int totalVulns = cves.isArray() ? cves.size() : 0;
+            ScanSubmitRequest request = ScanSubmitRequest.forJenkins(
+                    apiToken,
+                    projectId,
+                    getEnvironment(),
+                    repo.repoUrl(),
+                    repo.branch(),
+                    repo.commit());
 
-            int critical = 0, high = 0, medium = 0, low = 0;
-            if (cves.isArray()) {
-                for (JsonNode cve : cves) {
-                    String sev = textUpper(cve, "baseSeverity");
-                    if (sev == null) continue;
-                    switch (sev) {
-                        case "CRITICAL": critical++; break;
-                        case "HIGH":     high++;     break;
-                        case "MEDIUM":   medium++;   break;
-                        case "LOW":      low++;      break;
-                        default: /* ignore others */ break;
-                    }
-                }
+            MooleApiClient client = new MooleApiClient(
+                    connectTimeout(), readTimeout(), streamTimeout());
+
+            // --- 4. Submit ---
+
+
+            listener.getLogger().println(cyan("› ") + "Submitting scan…");
+            ScanSubmitResponse submitResp = client.submitScan(uri("scanPath"), request, tarball);
+            long scanStartNanos = System.nanoTime();
+            listener.getLogger().println(cyan("› ") + "Scan accepted: scanId=" + submitResp.scanId());
+            // --- 5. Stream SSE events ---
+            URI eventsUri = MooleApiClient.defaultEventsUri(submitResp.scanId());
+
+            ConsoleEventHandler handler = new ConsoleEventHandler(listener, state, scanStartNanos);
+            client.streamEvents(eventsUri, handler, state);
+
+        } catch (MooleApiException e) {
+            // Network/HTTP errors during submit or stream.
+            listener.error("[Moole] Scan failed: " + e.getMessage());
+            if (failBuildOnErrors) {
+                throw new AbortException("Moole scan aborted: " + e.getMessage());
             }
-
-            // 2) dependencies -> unique GAV count (array OR stringified JSON array)
-            int totalPackages = countUniqueGavs(root.get("dependencies"));
-
-            return new ScanResult(critical, high, medium, low, totalVulns, totalPackages);
-        } catch (Exception e) {
-            return new ScanResult(0,0,0,0,0,0);
+            return;  // don't evaluate thresholds when the scan didn't complete
+        } catch (IOException e) {
+            // Workspace archiver, etc.
+            listener.error("[Moole] " + e.getMessage());
+            if (failBuildOnErrors) {
+                throw new AbortException("Moole scan aborted: " + e.getMessage());
+            }
+            return;
+        } finally {
+            // --- 6. Cleanup the agent-side tarball ---
+            cleanupTarball(tarball, listener);
         }
+
+        // --- 7. Evaluate thresholds ---
+        evaluateAndReportThresholds(state, listener);
     }
 
-    // ------- helpers -------
-    private static String textUpper(JsonNode node, String field) {
-        if (node == null) return null;
-        JsonNode n = node.get(field);
-        if (n == null || n.isNull()) return null;
-        String s = n.asText(null);
-        if (s == null) return null;
-        s = s.trim();
-        return s.isEmpty() ? null : s.toUpperCase(java.util.Locale.ROOT);
+    /**
+     * Examines collected scan-type results against configured thresholds.
+     * When {@code onIssuesFound == FAIL} and either threshold is met, throws
+     * {@link AbortException}.
+     */
+    private void evaluateAndReportThresholds(ScanState state, TaskListener listener)
+            throws AbortException {
+        boolean shouldFail = (onIssuesFound == IssuesAction.FAIL);
+
+        boolean scaTriggered = state.scaResult().isPresent()
+                && meetsThreshold(state.scaResult().get().scanSummary(), scaSeverityThreshold);
+        boolean sastTriggered = state.sastResult().isPresent()
+                && meetsThreshold(state.sastResult().get().scanSummary(), sastSeverityThreshold);
+
+        if (!shouldFail) {
+            if (scaTriggered)  listener.getLogger().println(yellow("[!] ")
+                    + "SCA threshold '" + scaSeverityThreshold + "' met (continuing as configured)");
+            if (sastTriggered) listener.getLogger().println(yellow("[!] ")
+                    + "SAST threshold '" + sastSeverityThreshold + "' met (continuing as configured)");
+            return;
+        }
+
+        List<String> reasons = new ArrayList<>();
+        if (scaTriggered)  reasons.add("SCA '"  + scaSeverityThreshold  + "'");
+        if (sastTriggered) reasons.add("SAST '" + sastSeverityThreshold + "'");
+
+        if (!reasons.isEmpty()) {
+            String msg = "Threshold met: " + String.join(", ", reasons);
+            listener.getLogger().println(redBg("  FAIL  ") + " " + msg);
+            throw new AbortException("[Moole] " + msg + ". Failing build.");
+        }
+
+        listener.getLogger().println(green("✓ ") + "All thresholds passed.");
     }
 
-    private int countUniqueGavs(JsonNode depsNode) {
-        if (depsNode == null || depsNode.isNull()) return 0;
+    private static void cleanupTarball(FilePath tarball, TaskListener listener) {
+        if (tarball == null) return;
         try {
-            JsonNode arr = depsNode;
-            if (depsNode.isTextual()) {                       // some backends return a JSON string
-                arr = MAPPER.readTree(depsNode.asText());
-            }
-            if (arr == null || !arr.isArray()) return 0;
-
-            java.util.Set<String> gavs = new java.util.HashSet<>();
-            java.util.Deque<JsonNode> stack = new java.util.ArrayDeque<>();
-            for (JsonNode n : (ArrayNode) arr) stack.push(n);
-
-            while (!stack.isEmpty()) {
-                JsonNode n = stack.pop();
-                if (n == null || !n.isObject()) continue;
-
-                JsonNode gav = n.get("gav");
-                if (gav != null && gav.isTextual()) gavs.add(gav.asText());
-
-                JsonNode kids = n.get("transitiveDependencies");
-                if (kids != null && kids.isArray()) {
-                    for (JsonNode child : (ArrayNode) kids) stack.push(child);
-                }
-            }
-            return gavs.size();
-        } catch (Exception ignore) {
-            return 0;
+            if (tarball.exists()) tarball.delete();
+        } catch (IOException | InterruptedException e) {
+            // Tarball cleanup failure isn't worth failing the build over.
+            LOG.log(Level.FINE, "Failed to delete workspace tarball: " + e.getMessage(), e);
+            listener.getLogger().println(yellow("[!] ")
+                    + "Could not delete tarball " + tarball.getRemote() + ": " + e.getMessage());
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
         }
     }
 
+    // ---- Repo metadata resolution ----
     private static String normalizeBranch(String name) {
         if (name == null) return null;
         String n = name.trim();
         if (n.startsWith("refs/heads/")) n = n.substring("refs/heads/".length());
-        if (n.startsWith("origin/")) n = n.substring("origin/".length());
+        if (n.startsWith("origin/"))     n = n.substring("origin/".length());
         return n;
     }
 
     private static String firstNonBlank(String... s) {
         if (s == null) return null;
-        for (String v : s) {
-            if (v != null && !v.trim().isEmpty()) return v.trim();
-        }
+        for (String v : s) if (v != null && !v.trim().isEmpty()) return v.trim();
         return null;
     }
 
-    private RepoDetails resolveRepoDetails(Run<?,?> run, TaskListener listener) {
-        // 1) Prefer *what was actually built* (Git BuildData)
-        String repoUrl = null;
-        String branch  = null;
-        String commit = null;
-        try {
-            BuildData buildData = run.getAction(BuildData.class);
-            if (buildData != null) {
-                Set<String> urls = buildData.getRemoteUrls();
-                if (urls != null && !urls.isEmpty()) {
-                    repoUrl = urls.iterator().next();
-                }
-                Revision rev = buildData.getLastBuiltRevision();
-                if (rev != null ) {
-                    commit = rev.getSha1String();
-                    if(rev.getBranches() != null && !rev.getBranches().isEmpty()){
-                        Branch b = rev.getBranches().iterator().next();
-                        branch = normalizeBranch(b.getName());
-                    }
+    private RepoDetails resolveRepoDetails(Run<?, ?> run, TaskListener listener)
+            throws IOException, InterruptedException {
+        String repoUrl = null, branch = null, commit = null;
+
+        BuildData buildData = run.getAction(BuildData.class);
+        if (buildData != null) {
+            Set<String> urls = buildData.getRemoteUrls();
+            if (urls != null && !urls.isEmpty()) repoUrl = urls.iterator().next();
+            Revision rev = buildData.getLastBuiltRevision();
+            if (rev != null) {
+                commit = rev.getSha1String();
+                if (rev.getBranches() != null && !rev.getBranches().isEmpty()) {
+                    Branch br = rev.getBranches().iterator().next();
+                    branch = normalizeBranch(br.getName());
                 }
             }
-
-            // 2) Fallback: Environment (common for Pipelines)
-            if (repoUrl == null || branch == null || commit == null) {
-                EnvVars env = run.getEnvironment(listener);
-                if (repoUrl == null) {
-                    repoUrl = firstNonBlank(env.get("GIT_URL"), env.get("GIT_URL_1"), env.get("GIT_URL_2"));
-                }
-                if (branch == null) {
-                    branch = normalizeBranch(firstNonBlank(env.get("GIT_BRANCH"), env.get("BRANCH_NAME")));
-                }
-                if(commit == null){
-                    commit  = firstNonBlank(env.get("GIT_COMMIT"), env.get("GIT_REVISION"), env.get("GIT_SHA"), env.get("SHA1"));
-                }
-            }
-
-            // 3) Fallback: Job SCM config (Freestyle)
-            if (repoUrl == null || branch == null) {
-                Job<?, ?> job = run.getParent();
-                if (job instanceof AbstractProject) {
-                    SCM scm = ((AbstractProject<?, ?>) job).getScm();
-                    if (scm instanceof GitSCM) {
-                        GitSCM git = (GitSCM) scm;
-                        if (repoUrl == null) {
-                            java.util.List<UserRemoteConfig> remotes = git.getUserRemoteConfigs();
-                            if (!remotes.isEmpty()) repoUrl = remotes.get(0).getUrl();
-                        }
-                        if (branch == null && !git.getBranches().isEmpty()) {
-                            branch = normalizeBranch(git.getBranches().get(0).getName());
-                        }
-                    }
-                }
-            }
-
-            if (branch == null) branch = "unknown";
-            if (commit == null) commit = "unknown";
-            return new RepoDetails(repoUrl, branch, commit);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
         }
+        if (repoUrl == null || branch == null || commit == null) {
+            EnvVars env = run.getEnvironment(listener);
+            if (repoUrl == null) repoUrl = firstNonBlank(env.get("GIT_URL"),
+                    env.get("GIT_URL_1"), env.get("GIT_URL_2"));
+            if (branch == null)  branch = normalizeBranch(firstNonBlank(env.get("GIT_BRANCH"),
+                    env.get("BRANCH_NAME")));
+            if (commit == null)  commit = firstNonBlank(env.get("GIT_COMMIT"),
+                    env.get("GIT_REVISION"), env.get("GIT_SHA"), env.get("SHA1"));
+        }
+        if (repoUrl == null || branch == null) {
+            Job<?, ?> job = run.getParent();
+            if (job instanceof AbstractProject) {
+                SCM scm = ((AbstractProject<?, ?>) job).getScm();
+                if (scm instanceof GitSCM) {
+                    GitSCM git = (GitSCM) scm;
+                    if (repoUrl == null) {
+                        List<UserRemoteConfig> remotes = git.getUserRemoteConfigs();
+                        if (!remotes.isEmpty()) repoUrl = remotes.get(0).getUrl();
+                    }
+                    if (branch == null && !git.getBranches().isEmpty()) {
+                        branch = normalizeBranch(git.getBranches().get(0).getName());
+                    }
+                }
+            }
+        }
+        if (branch == null) branch = "unknown";
+        if (commit == null) commit = "unknown";
+        return new RepoDetails(repoUrl, branch, commit);
     }
 
-
-    private boolean meetsThreshold(ScanResult s, String threshold) {
+    /**
+     * Evaluates whether a {@link ScanSummary} meets or exceeds a configured severity threshold.
+     */
+    static boolean meetsThreshold(ScanSummary s, String threshold) {
+        if (s == null) return false;
         String t = (threshold == null ? "high" : threshold).trim().toLowerCase(Locale.ROOT);
-        switch (t) {
-            case "critical": return s.getCritical() > 0;
-            case "high":     return s.getCritical() + s.getHigh() > 0;
-            case "medium":   return s.getCritical() + s.getHigh() + s.getMedium() > 0;
-            case "low":      return s.getTotalUniqueVulns() > 0;
-            default:         return s.getCritical() + s.getHigh() > 0;
-        }
+        return switch (t) {
+            case "critical" -> s.critical() > 0;
+            case "high"     -> s.critical() + s.high() > 0;
+            case "medium"   -> s.critical() + s.high() + s.medium() > 0;
+            case "low"      -> s.totalFindings() > 0;
+            default         -> s.critical() + s.high() > 0;
+        };
     }
+
+    // ---- ANSI helpers (kept private — used only for non-handler output) ----
+    private static final String RESET = "\u001B[0m";
+    private static String ansi(String code, String s) { return "\u001B[" + code + "m" + s + RESET; }
+    private static String bold(String s)    { return ansi("1", s); }
+    private static String yellow(String s)  { return ansi("33", s); }
+    private static String green(String s)   { return ansi("32", s); }
+    private static String cyan(String s)    { return ansi("36", s); }
+    private static String redBg(String s)   { return ansi("41;1", s); }
+    private static String nullSafe(String s) { return s == null ? "(none)" : s; }
+
+    // ============================================================
+    // Descriptor (unchanged from Step 5)
+    // ============================================================
 
     @Symbol("mooleScan")
     @Extension
     public static final class DescriptorImpl extends BuildStepDescriptor<Builder> {
 
+        private static final ListBoxModel.Option FAILED_TO_LOAD =
+                new ListBoxModel.Option("(failed to load — check Jenkins log)", "");
+
         @Override
-        public boolean isApplicable(Class<? extends hudson.model.AbstractProject> jobType) {
+        public boolean isApplicable(Class<? extends AbstractProject> jobType) {
             return true;
         }
 
@@ -559,20 +387,16 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return "Invoke Moole Security task";
         }
 
-        // --- Form helpers ---
         public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item item,
                                                      @QueryParameter String credentialsId) {
+            checkPermission(item);
             StandardListBoxModel m = new StandardListBoxModel();
             m.includeEmptyValue();
-
-            if (item == null) {
-                return m.includeCurrentValue(credentialsId);
-            }
-
+            if (item == null) return m.includeCurrentValue(credentialsId);
             m.includeMatchingAs(
-                    ACL.SYSTEM2, // or Jenkins.getAuthentication2() if you prefer user-based filtering
+                    ACL.SYSTEM2,
                     item,
-                    MooleToken.class,
+                    MooleApiToken.class,
                     Collections.<DomainRequirement>emptyList(),
                     CredentialsMatchers.always()
             );
@@ -580,312 +404,227 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return m;
         }
 
-        public FormValidation doCheckProjectName(@AncestorInPath Item item,
+        public ListBoxModel doFillScaSeverityThresholdItems(@AncestorInPath Item item) {
+            checkPermission(item);
+            return severityItems();
+        }
+
+        public ListBoxModel doFillSastSeverityThresholdItems(@AncestorInPath Item item) {
+            checkPermission(item);
+            return severityItems();
+        }
+
+        private static ListBoxModel severityItems() {
+            ListBoxModel m = new ListBoxModel();
+            m.add("Low",      "low");
+            m.add("Medium",   "medium");
+            m.add("High",     "high");
+            m.add("Critical", "critical");
+            return m;
+        }
+
+        public ListBoxModel doFillProjectIdItems(@AncestorInPath Item item,
                                                  @QueryParameter String credentialsId,
-                                                 @QueryParameter String value) {
-            // If no credential picked yet, don't block the form.
-            String id = Util.fixEmptyAndTrim(credentialsId);
-            if (id == null) {
-                return FormValidation.ok();
-            }
+                                                 @QueryParameter String projectId) {
+            checkPermission(item);
 
-            List<DomainRequirement> dr = Collections.emptyList();
+            ListBoxModel m = new ListBoxModel();
+            String current = Util.fixEmptyAndTrim(projectId);
+            m.add("— select —", "");
 
-            MooleToken cred = CredentialsMatchers.firstOrNull(
-                    CredentialsProvider.lookupCredentialsInItem(
-                            MooleToken.class,
-                            item,
-                            Jenkins.getAuthentication2(),   // or ACL.SYSTEM2
-                            dr
-                    ),
-                    CredentialsMatchers.withId(id)
-            );
+            String credId = Util.fixEmptyAndTrim(credentialsId);
+            if (credId == null) { selectCurrent(m, current); return m; }
 
-            if (cred != null && cred.getTokenType() == TokenType.PAT) {
-                if (Util.fixEmptyAndTrim(value) == null) {
-                    return FormValidation.error("Project Id is required when using a PAT.");
+            MooleApiToken cred = lookupToken(item, credId);
+            if (cred == null) { selectCurrent(m, current); return m; }
+
+            try {
+                ObjectNode req = MAPPER.createObjectNode();
+                req.put("apiToken", cred.getSecret().getPlainText());
+
+                HttpClient http = HttpClient.newBuilder()
+                        .connectTimeout(connectTimeout()).build();
+                HttpRequest request = HttpRequest.newBuilder(uri("projectsPath"))
+                        .timeout(readTimeout())
+                        .header("Content-Type", "application/json")
+                        .header("User-Agent", "moole-jenkins-plugin")
+                        .POST(HttpRequest.BodyPublishers.ofString(req.toString()))
+                        .build();
+                HttpResponse<String> resp = http.send(request, HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                    for (ProjectOption opt : parseProjects(resp.body())) {
+                        m.add(opt.name(), opt.id());
+                    }
+                } else {
+                    LOG.warning("Project list lookup failed: HTTP " + resp.statusCode()
+                            + " body=" + truncate(resp.body(), 256));
+                    m.add(FAILED_TO_LOAD);
                 }
-            }
-            return FormValidation.ok();
-        }
-
-        public org.kohsuke.stapler.HttpResponse doFetchCredType(@AncestorInPath Item item,
-                                            @QueryParameter String credentialsId) {
-            String id = Util.fixEmptyAndTrim(credentialsId);
-            if (id == null) return HttpResponses.plainText("");
-
-            var dr = Collections.<DomainRequirement>emptyList();
-
-            MooleToken cred = null;
-
-            if (item != null) {
-                cred = CredentialsMatchers.firstOrNull(
-                        CredentialsProvider.lookupCredentialsInItem(
-                                MooleToken.class,
-                                item,
-                                Jenkins.getAuthentication2(),
-                                dr
-                        ),
-                        CredentialsMatchers.withId(id)
-                );
-            }
-            if (cred == null) {
-                cred = CredentialsMatchers.firstOrNull(
-                        CredentialsProvider.lookupCredentials(
-                                MooleToken.class,
-                                Jenkins.get(),
-                                ACL.SYSTEM,
-                                new DomainRequirement[0]
-                        ),
-                        CredentialsMatchers.withId(id)
-                );
+            } catch (IOException e) {
+                LOG.log(Level.WARNING, "Project list lookup failed (I/O): " + e.getMessage(), e);
+                m.add(FAILED_TO_LOAD);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                LOG.log(Level.WARNING, "Project list lookup interrupted", e);
+                m.add(FAILED_TO_LOAD);
             }
 
-            String t = (cred != null && cred.getTokenType() != null) ? cred.getTokenType().name() : "";
-            return HttpResponses.plainText(t); // <-- returns HttpResponse
-        }
-
-        public ListBoxModel doFillSeverityThresholdItems() {
-            var m = new ListBoxModel();
-            m.add("Low","low");
-            m.add("Medium","medium");
-            m.add("High","high");
-            m.add("Critical","critical");
+            selectCurrent(m, current);
             return m;
         }
 
         public ListBoxModel doFillEnvironmentItems(@AncestorInPath Item item,
                                                    @QueryParameter String credentialsId,
-                                                   @QueryParameter String projectName,
                                                    @QueryParameter String projectId,
                                                    @QueryParameter String environment) {
+            checkPermission(item);
+
             ListBoxModel m = new ListBoxModel();
             String current = Util.fixEmptyAndTrim(environment);
-
-            // Top blank option
             m.add("— select —", "");
 
-            // If no credential chosen yet, you can optionally preseed common envs here
             String credId = Util.fixEmptyAndTrim(credentialsId);
-            if (credId == null) {
-                selectCurrent(m, current);
-                return m;
-            }
+            if (credId == null) { selectCurrent(m, current); return m; }
 
-            // Resolve the selected MooleToken (works with/without Item)
-            var dr = Collections.<DomainRequirement>emptyList();
-            io.jenkins.plugins.moole.credentials.MooleToken cred = null;
+            MooleApiToken cred = lookupToken(item, credId);
+            if (cred == null) { selectCurrent(m, current); return m; }
 
-            if (item != null) {
-                cred = CredentialsMatchers.firstOrNull(
-                        CredentialsProvider.lookupCredentialsInItem(
-                                io.jenkins.plugins.moole.credentials.MooleToken.class,
-                                item,
-                                Jenkins.getAuthentication2(),
-                                dr
-                        ),
-                        CredentialsMatchers.withId(credId)
-                );
-            }
-            if (cred == null) {
-                cred = CredentialsMatchers.firstOrNull(
-                        CredentialsProvider.lookupCredentials(
-                                io.jenkins.plugins.moole.credentials.MooleToken.class,
-                                Jenkins.get(),
-                                ACL.SYSTEM,
-                                new DomainRequirement[0]
-                        ),
-                        CredentialsMatchers.withId(credId)
-                );
-            }
-            if (cred == null || cred.getTokenType() == null) {
-                selectCurrent(m, current);
-                return m;
-            }
+            String pid = Util.fixEmptyAndTrim(projectId);
+            if (pid == null) { selectCurrent(m, current); return m; }
 
-            // Build request payload based on token type
-            Map<String,Object> body = new LinkedHashMap<>();
-            String token = cred.getSecret().getPlainText(); // DO NOT log this
-            if (cred.getTokenType() == TokenType.PROJECT_TOKEN) {
-                String pid = Util.fixEmptyAndTrim(projectId);
-                if (pid == null) {
-                    // optionally show a hint option:
-                    // m.add("(select a project first)", "");
-                    selectCurrent(m, current);
-                    return m;    // <- NO API CALL
-                }
-                body.put("projectId", pid);
-                body.put("muid","M_123");
-
-            } else { // PAT
-                String pn = Util.fixEmptyAndTrim(projectName);
-                if (pn == null) { selectCurrent(m, current); return m; }
-                body.put("pat", token);
-                body.put("projectId", pn);
-                body.put("muid","M_123");
-            }
-
-            // POST → parse → add envName options
             try {
-                String reqJson = JSONObject.fromObject(body).toString();
+                ObjectNode body = MAPPER.createObjectNode();
+                body.put("apiToken", cred.getSecret().getPlainText());
+                body.put("projectId", pid);
 
                 HttpClient http = HttpClient.newBuilder()
-                        .connectTimeout(Duration.ofSeconds(10))
-                        .build();
-
-                HttpRequest req = HttpRequest.newBuilder(MOOLE_ENV_API)
-                        .timeout(Duration.ofSeconds(20))
+                        .connectTimeout(connectTimeout()).build();
+                HttpRequest req = HttpRequest.newBuilder(uri("envsPath"))
+                        .timeout(readTimeout())
                         .header("Content-Type", "application/json")
                         .header("User-Agent", "moole-jenkins-plugin")
-                        .header("x-api-key","A4f9B2xZ7Q1k")
-                        .POST(HttpRequest.BodyPublishers.ofString(reqJson, StandardCharsets.UTF_8))
+                        .POST(HttpRequest.BodyPublishers.ofString(body.toString(),
+                                StandardCharsets.UTF_8))
                         .build();
-
                 HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
                 if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
                     for (EnvOption envOption : parseEnvOptions(resp.body())) {
                         m.add(envOption.name(), envOption.id());
                     }
+                } else {
+                    LOG.warning("Environment list lookup failed: HTTP " + resp.statusCode()
+                            + " body=" + truncate(resp.body(), 256));
+                    m.add(FAILED_TO_LOAD);
                 }
-            } catch (Exception ignored) {
-                // Leave dropdown as-is on errors; form must still render
+            } catch (IOException e) {
+                LOG.log(Level.WARNING, "Environment list lookup failed (I/O): " + e.getMessage(), e);
+                m.add(FAILED_TO_LOAD);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                LOG.log(Level.WARNING, "Environment list lookup interrupted", e);
+                m.add(FAILED_TO_LOAD);
             }
 
-            // Keep saved value selected (and preserved if not returned)
             selectCurrent(m, current);
             return m;
         }
 
-        private List<EnvOption> parseEnvOptions(String body) {
-            List<EnvOption> out = new ArrayList<>();
-            if (body == null || body.isBlank()) return out;
-
-            try {
-                net.sf.json.JSONObject obj = net.sf.json.JSONObject.fromObject(body);
-                net.sf.json.JSONArray envs = obj.optJSONArray("Envs");
-                if (envs != null) {
-                    for (int i = 0; i < envs.size(); i++) {
-                        net.sf.json.JSONObject e = envs.optJSONObject(i);
-                        if (e != null) {
-                            String id   = e.optString("envId");
-                            String name = e.optString("envName");
-                            if (id != null && !id.isEmpty() && name != null && !name.isEmpty()) {
-                                out.add(new EnvOption(id, name));
-                            }
-                        }
-                    }
-                }
-            } catch (Exception ignore) {}
-            return out;
-        }
-
-        private void selectCurrent(ListBoxModel m, String current) {
-            if (current != null) {
-                boolean matched = false;
-
-                // 1) If we already stored an envId previously, match by value
-                for (hudson.util.ListBoxModel.Option o : m) {
-                    if (current.equals(o.value)) { o.selected = true; matched = true; break; }
-                }
-
-                // 2) Migration: if we used to store envName, map name -> id and select that
-                if (!matched) {
-                    for (hudson.util.ListBoxModel.Option o : m) {
-                        // Option's display text is 'name'; compare ignoring case
-                        if (current.equalsIgnoreCase(o.name)) { o.selected = true; matched = true; break; }
-                    }
-                }
-
-                // 3) If still not matched (API didn't return it), preserve as '(saved)'
-                if (!matched) {
-                    m.add(1, new hudson.util.ListBoxModel.Option(current + " (saved)", current, true));
-                }
+        // ---- Permission helper ----
+        private static void checkPermission(Item item) {
+            if (item == null) {
+                Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+            } else {
+                item.checkPermission(Item.CONFIGURE);
             }
         }
 
-        public hudson.util.ListBoxModel doFillProjectIdItems(
-                @AncestorInPath Item item,
-                @QueryParameter String credentialsId,
-                @QueryParameter String projectId) {
+        // ---- Other helpers ----
 
-            ListBoxModel m = new ListBoxModel();
-            String current = Util.fixEmptyAndTrim(projectId);
-            m.add("— select —", ""); // top blank
-
-            String credId = Util.fixEmptyAndTrim(credentialsId);
-            if (credId == null) return m;
-
-            var dr = Collections.<DomainRequirement>emptyList();
-            MooleToken cred = null;
-
+        private MooleApiToken lookupToken(Item item, String credId) {
+            List<DomainRequirement> dr = Collections.emptyList();
+            MooleApiToken cred = null;
             if (item != null) {
                 cred = CredentialsMatchers.firstOrNull(
                         CredentialsProvider.lookupCredentialsInItem(
-                                MooleToken.class, item,
-                                Jenkins.getAuthentication2(), dr),
+                                MooleApiToken.class, item, Jenkins.getAuthentication2(), dr),
                         CredentialsMatchers.withId(credId));
             }
             if (cred == null) {
                 cred = CredentialsMatchers.firstOrNull(
                         CredentialsProvider.lookupCredentials(
-                                MooleToken.class, Jenkins.get(),
+                                MooleApiToken.class, Jenkins.get(),
                                 ACL.SYSTEM, new DomainRequirement[0]),
                         CredentialsMatchers.withId(credId));
             }
-            if (cred == null || cred.getTokenType() != TokenType.PROJECT_TOKEN) {
-                // not a project token → leave empty (PAT uses textbox)
-                selectCurrent(m, current);
-                return m;
-            }
-
-            // Call your projects API with the projectToken
-            try {
-                String token = cred.getSecret().getPlainText(); // DO NOT log
-                JSONObject req = new JSONObject();
-                req.put("apiToken", token);
-
-                var http = HttpClient.newBuilder()
-                        .connectTimeout(Duration.ofSeconds(10)).build();
-                var request = HttpRequest.newBuilder(MOOLE_PROJECTS_API)
-                        .timeout(java.time.Duration.ofSeconds(20))
-                        .header("Content-Type", "application/json")
-                        .header("User-Agent", "moole-jenkins-plugin")
-                        .header("x-api-key","A4f9B2xZ7Q1k")
-                        .POST(HttpRequest.BodyPublishers.ofString(req.toString()))
-                        .build();
-                var resp = http.send(request, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                    for (ProjectOption opt : parseProjects(resp.body())) {
-                        // label = projectName, value = projectId
-                        m.add(opt.name(), opt.id());
-                    }
-                }
-            } catch (Exception ignored) {}
-
-            selectCurrent(m, current);
-            return m;
+            return cred;
         }
 
+        private void selectCurrent(ListBoxModel m, String current) {
+            if (current == null) return;
+            boolean matched = false;
+            for (ListBoxModel.Option o : m) {
+                if (current.equals(o.value)) { o.selected = true; matched = true; break; }
+            }
+            if (!matched) {
+                for (ListBoxModel.Option o : m) {
+                    if (current.equalsIgnoreCase(o.name)) { o.selected = true; matched = true; break; }
+                }
+            }
+            if (!matched) {
+                m.add(1, new ListBoxModel.Option(current + " (saved)", current, true));
+            }
+        }
 
         private List<ProjectOption> parseProjects(String body) {
             List<ProjectOption> out = new ArrayList<>();
             if (body == null || body.isBlank()) return out;
             try {
-                // Accept either {"projects":[{"projectId","projectName"}...]} or {"Projects":[...] }
-                JSONObject obj = JSONObject.fromObject(body);
-                JSONArray arr = obj.optJSONArray("projects");
-                if (arr == null) arr = obj.optJSONArray("Projects");
-                if (arr != null) {
-                    for (int i = 0; i < arr.size(); i++) {
-                        JSONObject p = arr.optJSONObject(i);
-                        if (p == null) continue;
-                        String id = Util.fixEmptyAndTrim(p.optString("projectId"));
-                        String nm = Util.fixEmptyAndTrim(p.optString("projectName"));
+                JsonNode root = MAPPER.readTree(body);
+                JsonNode arr = root.get("projects");
+                if (arr == null || arr.isNull()) arr = root.get("Projects");
+                if (arr != null && arr.isArray()) {
+                    for (JsonNode p : arr) {
+                        String id = textOrNull(p, "projectId");
+                        String nm = textOrNull(p, "projectName");
                         if (id != null && nm != null) out.add(new ProjectOption(id, nm));
                     }
                 }
-            } catch (Exception ignored) {}
+            } catch (IOException e) {
+                LOG.log(Level.WARNING, "Failed to parse project list response", e);
+            }
             return out;
+        }
+
+        private List<EnvOption> parseEnvOptions(String body) {
+            List<EnvOption> out = new ArrayList<>();
+            if (body == null || body.isBlank()) return out;
+            try {
+                JsonNode root = MAPPER.readTree(body);
+                JsonNode arr = root.get("Envs");
+                if (arr != null && arr.isArray()) {
+                    for (JsonNode e : arr) {
+                        String id   = textOrNull(e, "envId");
+                        String name = textOrNull(e, "envName");
+                        if (id != null && name != null) out.add(new EnvOption(id, name));
+                    }
+                }
+            } catch (IOException e) {
+                LOG.log(Level.WARNING, "Failed to parse environment list response", e);
+            }
+            return out;
+        }
+
+        private static String textOrNull(JsonNode node, String field) {
+            if (node == null) return null;
+            JsonNode n = node.get(field);
+            if (n == null || n.isNull()) return null;
+            String s = n.asText(null);
+            return (s == null || s.isBlank()) ? null : s.trim();
+        }
+
+        private static String truncate(String s, int max) {
+            if (s == null) return "";
+            return s.length() <= max ? s : s.substring(0, max) + "…[truncated]";
         }
     }
 }
