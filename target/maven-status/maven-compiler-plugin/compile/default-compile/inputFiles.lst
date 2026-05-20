@@ -22,6 +22,7 @@
 /Users/skp19810/workspace/moole-jenkins-plugin/src/main/java/io/jenkins/plugins/moole/event/events/UnknownEvent.java
 /Users/skp19810/workspace/moole-jenkins-plugin/src/main/java/io/jenkins/plugins/moole/model/EnvOption.java
 /Users/skp19810/workspace/moole-jenkins-plugin/src/main/java/io/jenkins/plugins/moole/model/ProjectOption.java
+/Users/skp19810/workspace/moole-jenkins-plugin/src/main/java/io/jenkins/plugins/moole/model/ProjectWithEnvs.java
 /Users/skp19810/workspace/moole-jenkins-plugin/src/main/java/io/jenkins/plugins/moole/model/RepoDetails.java
 /Users/skp19810/workspace/moole-jenkins-plugin/src/main/java/io/jenkins/plugins/moole/model/SastResultData.java
 /Users/skp19810/workspace/moole-jenkins-plugin/src/main/java/io/jenkins/plugins/moole/model/ScaResultData.java

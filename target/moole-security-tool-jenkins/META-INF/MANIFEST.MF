@@ -22,5 +22,5 @@ Plugin-ScmConnection: scm:git:https://github.com/jenkinsci/plugin-pom.gi
 Plugin-ScmTag: plugin-5.18
 Plugin-ScmUrl: https://github.com/jenkinsci/plugin-pom/moole-security-to
  ol-jenkins
-Implementation-Build: 1f8a78df3660c759cbd40154897e00f1a46a8ca2
+Implementation-Build: ea99124cc40689c40d8e47e4920005e1615a3422
 

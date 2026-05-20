@@ -28,10 +28,7 @@ import io.jenkins.plugins.moole.config.MooleProperties;
 import io.jenkins.plugins.moole.credentials.MooleApiToken;
 import io.jenkins.plugins.moole.event.ConsoleEventHandler;
 import io.jenkins.plugins.moole.event.ScanState;
-import io.jenkins.plugins.moole.model.EnvOption;
-import io.jenkins.plugins.moole.model.ProjectOption;
-import io.jenkins.plugins.moole.model.RepoDetails;
-import io.jenkins.plugins.moole.model.ScanSummary;
+import io.jenkins.plugins.moole.model.*;
 import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildStep;
 import org.jenkinsci.Symbol;
@@ -45,6 +42,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -185,7 +183,6 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                     + " bytes compressed)");
 
             ScanSubmitRequest request = ScanSubmitRequest.forJenkins(
-                    apiToken,
                     projectId,
                     getEnvironment(),
                     repo.repoUrl(),
@@ -199,14 +196,14 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
 
 
             listener.getLogger().println(cyan("› ") + "Submitting scan…");
-            ScanSubmitResponse submitResp = client.submitScan(uri("scanPath"), request, tarball);
+            ScanSubmitResponse submitResp = client.submitScan(uri("scanPath"), request, apiToken, tarball);
             long scanStartNanos = System.nanoTime();
             listener.getLogger().println(cyan("› ") + "Scan accepted: scanId=" + submitResp.scanId());
             // --- 5. Stream SSE events ---
             URI eventsUri = MooleApiClient.defaultEventsUri(submitResp.scanId());
 
             ConsoleEventHandler handler = new ConsoleEventHandler(listener, state, scanStartNanos);
-            client.streamEvents(eventsUri, handler, state);
+            client.streamEvents(eventsUri, apiToken, handler, state);
 
         } catch (MooleApiException e) {
             // Network/HTTP errors during submit or stream.
@@ -376,6 +373,9 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
 
         private static final ListBoxModel.Option FAILED_TO_LOAD =
                 new ListBoxModel.Option("(failed to load — check Jenkins log)", "");
+        private static final long PROJECTS_CACHE_TTL_MILLIS = 30_000L;
+        private static final Map<String, CachedProjects> PROJECTS_CACHE = new ConcurrentHashMap<>();
+        private record CachedProjects(List<ProjectWithEnvs> data, long expiresAtMillis) {}
 
         @Override
         public boolean isApplicable(Class<? extends AbstractProject> jobType) {
@@ -439,29 +439,12 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             if (cred == null) { selectCurrent(m, current); return m; }
 
             try {
-                ObjectNode req = MAPPER.createObjectNode();
-                req.put("apiToken", cred.getSecret().getPlainText());
-
-                HttpClient http = HttpClient.newBuilder()
-                        .connectTimeout(connectTimeout()).build();
-                HttpRequest request = HttpRequest.newBuilder(uri("projectsPath"))
-                        .timeout(readTimeout())
-                        .header("Content-Type", "application/json")
-                        .header("User-Agent", "moole-jenkins-plugin")
-                        .POST(HttpRequest.BodyPublishers.ofString(req.toString()))
-                        .build();
-                HttpResponse<String> resp = http.send(request, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                    for (ProjectOption opt : parseProjects(resp.body())) {
-                        m.add(opt.name(), opt.id());
-                    }
-                } else {
-                    LOG.warning("Project list lookup failed: HTTP " + resp.statusCode()
-                            + " body=" + truncate(resp.body(), 256));
-                    m.add(FAILED_TO_LOAD);
+                List<ProjectWithEnvs> projects = fetchProjectsAndEnvs(cred);
+                for (ProjectWithEnvs p : projects) {
+                    m.add(p.projectName(), p.projectId());
                 }
-            } catch (IOException e) {
-                LOG.log(Level.WARNING, "Project list lookup failed (I/O): " + e.getMessage(), e);
+            } catch (LookupFailedException e) {
+                LOG.log(Level.WARNING, "Project list lookup failed: " + e.getMessage(), e);
                 m.add(FAILED_TO_LOAD);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -493,31 +476,18 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             if (pid == null) { selectCurrent(m, current); return m; }
 
             try {
-                ObjectNode body = MAPPER.createObjectNode();
-                body.put("apiToken", cred.getSecret().getPlainText());
-                body.put("projectId", pid);
-
-                HttpClient http = HttpClient.newBuilder()
-                        .connectTimeout(connectTimeout()).build();
-                HttpRequest req = HttpRequest.newBuilder(uri("envsPath"))
-                        .timeout(readTimeout())
-                        .header("Content-Type", "application/json")
-                        .header("User-Agent", "moole-jenkins-plugin")
-                        .POST(HttpRequest.BodyPublishers.ofString(body.toString(),
-                                StandardCharsets.UTF_8))
-                        .build();
-                HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
-                    for (EnvOption envOption : parseEnvOptions(resp.body())) {
-                        m.add(envOption.name(), envOption.id());
+                List<ProjectWithEnvs> projects = fetchProjectsAndEnvs(cred);
+                ProjectWithEnvs match = projects.stream()
+                        .filter(p -> pid.equals(p.projectId()))
+                        .findFirst()
+                        .orElse(null);
+                if (match != null) {
+                    for (EnvOption env : match.envs()) {
+                        m.add(env.name(), env.id());
                     }
-                } else {
-                    LOG.warning("Environment list lookup failed: HTTP " + resp.statusCode()
-                            + " body=" + truncate(resp.body(), 256));
-                    m.add(FAILED_TO_LOAD);
                 }
-            } catch (IOException e) {
-                LOG.log(Level.WARNING, "Environment list lookup failed (I/O): " + e.getMessage(), e);
+            } catch (LookupFailedException e) {
+                LOG.log(Level.WARNING, "Environment list lookup failed: " + e.getMessage(), e);
                 m.add(FAILED_TO_LOAD);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -575,43 +545,106 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             }
         }
 
-        private List<ProjectOption> parseProjects(String body) {
-            List<ProjectOption> out = new ArrayList<>();
+        /**
+         * Calls {@code GET listProjectsAndEnvsPath} with {@code X-Api-Token}
+         * and parses the combined response.
+         */
+        private List<ProjectWithEnvs> fetchProjectsAndEnvs(MooleApiToken cred)
+                throws LookupFailedException, InterruptedException {
+
+            String cacheKey = cred.getId();
+            long now = System.currentTimeMillis();
+
+            CachedProjects cached = PROJECTS_CACHE.get(cacheKey);
+            if (cached != null && cached.expiresAtMillis() > now) {
+                return cached.data();
+            }
+
+            HttpClient http = HttpClient.newBuilder()
+                    .connectTimeout(connectTimeout())
+                    .build();
+
+            HttpRequest request = HttpRequest.newBuilder(uri("listProjectsAndEnvsPath"))
+                    .timeout(readTimeout())
+                    .header("Accept", "application/json")
+                    .header("X-Api-Token", cred.getSecret().getPlainText())
+                    .header("User-Agent", "moole-jenkins-plugin")
+                    .GET()
+                    .build();
+
+            HttpResponse<String> resp;
+            try {
+                resp = http.send(request, HttpResponse.BodyHandlers.ofString());
+            } catch (IOException e) {
+                throw new LookupFailedException("I/O error: " + e.getMessage(), e);
+            }
+
+            int status = resp.statusCode();
+            if (status < 200 || status >= 300) {
+                throw new LookupFailedException("HTTP " + status
+                        + " body=" + truncate(resp.body(), 256));
+            }
+
+            List<ProjectWithEnvs> data = parseProjectsAndEnvs(resp.body());
+            PROJECTS_CACHE.put(cacheKey,
+                    new CachedProjects(data, now + PROJECTS_CACHE_TTL_MILLIS));
+            return data;
+        }
+
+        /**
+         * Parses the combined {@code listProjectsAndEnvs} response.
+         *
+         * <p>Expected shape:
+         * <pre>
+         * {
+         *   "Projects": [
+         *     { "projectId": "...", "projectName": "...",
+         *       "envs": [ { "envId": "...", "envName": "..." }, ... ] }
+         *   ]
+         * }
+         * </pre>
+         *
+         * <p>Tolerates {@code projects} (lowercase) for forward compatibility.
+         * Ignores {@code projectOwner} fields.
+         */
+        private List<ProjectWithEnvs> parseProjectsAndEnvs(String body) {
+            List<ProjectWithEnvs> out = new ArrayList<>();
             if (body == null || body.isBlank()) return out;
+
             try {
                 JsonNode root = MAPPER.readTree(body);
-                JsonNode arr = root.get("projects");
-                if (arr == null || arr.isNull()) arr = root.get("Projects");
-                if (arr != null && arr.isArray()) {
-                    for (JsonNode p : arr) {
-                        String id = textOrNull(p, "projectId");
-                        String nm = textOrNull(p, "projectName");
-                        if (id != null && nm != null) out.add(new ProjectOption(id, nm));
+                JsonNode arr = root.get("Projects");
+                if (arr == null || arr.isNull()) arr = root.get("projects");
+                if (arr == null || !arr.isArray()) return out;
+
+                for (JsonNode p : arr) {
+                    String pid  = textOrNull(p, "projectId");
+                    String name = textOrNull(p, "projectName");
+                    if (pid == null || name == null) continue;
+
+                    List<EnvOption> envs = new ArrayList<>();
+                    JsonNode envsNode = p.get("envs");
+                    if (envsNode != null && envsNode.isArray()) {
+                        for (JsonNode e : envsNode) {
+                            String eid   = textOrNull(e, "envId");
+                            String ename = textOrNull(e, "envName");
+                            if (eid != null && ename != null) {
+                                envs.add(new EnvOption(eid, ename));
+                            }
+                        }
                     }
+                    out.add(new ProjectWithEnvs(pid, name, envs));
                 }
             } catch (IOException e) {
-                LOG.log(Level.WARNING, "Failed to parse project list response", e);
+                LOG.log(Level.WARNING, "Failed to parse listProjectsAndEnvs response", e);
             }
             return out;
         }
 
-        private List<EnvOption> parseEnvOptions(String body) {
-            List<EnvOption> out = new ArrayList<>();
-            if (body == null || body.isBlank()) return out;
-            try {
-                JsonNode root = MAPPER.readTree(body);
-                JsonNode arr = root.get("Envs");
-                if (arr != null && arr.isArray()) {
-                    for (JsonNode e : arr) {
-                        String id   = textOrNull(e, "envId");
-                        String name = textOrNull(e, "envName");
-                        if (id != null && name != null) out.add(new EnvOption(id, name));
-                    }
-                }
-            } catch (IOException e) {
-                LOG.log(Level.WARNING, "Failed to parse environment list response", e);
-            }
-            return out;
+        /** Internal exception so descriptor methods can give useful failure messages. */
+        private static final class LookupFailedException extends Exception {
+            LookupFailedException(String msg) { super(msg); }
+            LookupFailedException(String msg, Throwable cause) { super(msg, cause); }
         }
 
         private static String textOrNull(JsonNode node, String field) {
