@@ -1,5 +1,6 @@
 package io.jenkins.plugins.moole.event;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import io.jenkins.plugins.moole.event.events.*;
@@ -21,7 +22,8 @@ import java.util.logging.Logger;
 public final class EventDeserializer {
 
     private static final Logger LOG = Logger.getLogger(EventDeserializer.class.getName());
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     @NonNull
     public ScanEvent deserialize(@NonNull String eventName, @NonNull String dataJson) {

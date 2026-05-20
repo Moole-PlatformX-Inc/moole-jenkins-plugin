@@ -14,7 +14,6 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ScanSubmitRequest(
-        @JsonProperty("projectToken") String apiToken,
         String projectId,
         String envId,
         String tool,
@@ -23,13 +22,12 @@ public record ScanSubmitRequest(
         String commitId
 ) {
     public static ScanSubmitRequest forJenkins(
-            String apiToken,
             String projectId,
             String envId,
             String repoUrl,
             String branch,
             String commitId) {
-        return new ScanSubmitRequest(apiToken, projectId, envId, "JENKINS",
+        return new ScanSubmitRequest(projectId, envId, "JENKINS",
                 repoUrl, branch, commitId);
     }
 }

@@ -34,6 +34,7 @@ public final class MooleApiClient {
 
     private static final Logger LOG = Logger.getLogger(MooleApiClient.class.getName());
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    public static final String API_TOKEN_HEADER = "X-Api-Token";
 
     private final HttpClient http;
     private final Duration readTimeout;
@@ -53,6 +54,7 @@ public final class MooleApiClient {
 
     public ScanSubmitResponse submitScan(@NonNull URI scanUri,
                                          @NonNull ScanSubmitRequest request,
+                                         @NonNull String apiToken,
                                          @NonNull FilePath tarball)
             throws MooleApiException, InterruptedException {
 
@@ -71,6 +73,7 @@ public final class MooleApiClient {
         HttpRequest httpRequest = HttpRequest.newBuilder(scanUri)
                 .timeout(readTimeout)
                 .header("Content-Type", mp.contentType())
+                .header(API_TOKEN_HEADER, apiToken)
                 .header("User-Agent", "moole-jenkins-plugin")
                 .POST(mp.build())
                 .build();
@@ -103,7 +106,8 @@ public final class MooleApiClient {
 
     public static URI defaultEventsUri(@NonNull String scanId) {
         String base = MooleProperties.getRequired("baseUrl");
-        return URI.create(base + "/api/scanner/cli/scan/" + scanId + "/events");
+        String scanPath = MooleProperties.getRequired("scanPath");
+        return URI.create(base + scanPath + "/" + scanId + "/events");
     }
 
     // ============================================================
@@ -121,6 +125,7 @@ public final class MooleApiClient {
      * and send as {@code Last-Event-ID} header on retry).
      */
     public void streamEvents(@NonNull URI eventsUri,
+                             @NonNull String apiToken,
                              @NonNull ConsoleEventHandler handler,
                              @NonNull ScanState state)
             throws MooleApiException, InterruptedException {
@@ -131,6 +136,7 @@ public final class MooleApiClient {
         HttpRequest streamRequest = HttpRequest.newBuilder(eventsUri)
                 .timeout(streamTimeout)
                 .header("Accept", "text/event-stream")
+                .header(API_TOKEN_HEADER, apiToken)
                 .header("Cache-Control", "no-cache")
                 .header("User-Agent", "moole-jenkins-plugin")
                 .GET()
