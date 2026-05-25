@@ -14,6 +14,7 @@ public sealed interface ScanEvent
         ErrorMessageEvent,
         ScaScanResultEvent,
         SastScanResultEvent,
+        DockerScanResultEvent,                  // ← NEW
         ScanTypeCompleteEvent,
         ScanCompleteEvent,
         UnknownEvent {

@@ -14,20 +14,23 @@ import com.fasterxml.jackson.annotation.JsonProperty;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ScanSubmitRequest(
-        String projectId,
-        String envId,
-        String tool,
-        String repoUrl,
-        String branch,
-        String commitId
+        @JsonProperty("projectId") String projectId,
+        @JsonProperty("envId") String envId,
+        @JsonProperty("tool") String tool,
+        @JsonProperty("repoUrl") String repoUrl,
+        @JsonProperty("branch") String branch,
+        @JsonProperty("commitId") String commitId,
+        @JsonProperty("scanDockerfileBeforeBuild") boolean scanDockerfileBeforeBuild
 ) {
     public static ScanSubmitRequest forJenkins(
             String projectId,
             String envId,
             String repoUrl,
             String branch,
-            String commitId) {
+            String commitId,
+            boolean scanDockerfile                  // ← NEW
+           ) {
         return new ScanSubmitRequest(projectId, envId, "JENKINS",
-                repoUrl, branch, commitId);
+                repoUrl, branch, commitId,scanDockerfile);
     }
 }

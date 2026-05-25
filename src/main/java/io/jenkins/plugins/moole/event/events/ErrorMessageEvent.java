@@ -1,6 +1,7 @@
 package io.jenkins.plugins.moole.event.events;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
  * Shared payload for events with a {@code {message, repoUrl}} body.
@@ -21,12 +22,11 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ErrorMessageEvent(
-        String eventName,
-        String message,
-        String repoUrl
+        String eventNameValue,
+        @JsonProperty("message") String message,
+        @JsonProperty("repoUrl") String repoUrl
 ) implements ScanEvent {
 
-    // Constants for the event names that use this payload shape.
     public static final String REPO_ONBOARD_ERROR        = "repoOnboardError";
     public static final String ONBOARDING_QUOTA_EXCEEDED = "onboardingQuotaExceeded";
     public static final String NO_BUILD_FILE_ERROR       = "noBuildFileError";
@@ -35,14 +35,14 @@ public record ErrorMessageEvent(
     public static final String SAST_QUOTA_EXCEEDED       = "sastQuotaExceeded";
     public static final String REPO_SAST_SCAN_ERROR      = "repoSastScanError";
 
-    public boolean isQuota() {
-        return ONBOARDING_QUOTA_EXCEEDED.equals(eventName)
-                || SCA_QUOTA_EXCEEDED.equals(eventName)
-                || SAST_QUOTA_EXCEEDED.equals(eventName);
-    }
+    // ----- Docker -----
+    public static final String NO_DOCKERFILE_FOUND       = "noDockerfileFound";   // ← NEW
+    public static final String DOCKER_QUOTA_EXCEEDED     = "dockerQuotaExceeded"; // ← NEW
+    public static final String REPO_DOCKER_SCAN_ERROR    = "dockerScanError";     // ← NEW
+    public static final String REPO_DOCKER_SCAN_SKIP    = "dockerScanErrorSkip";     // ← NEW
 
-    public boolean isFatalForBothScans() {
-        return REPO_ONBOARD_ERROR.equals(eventName)
-                || ONBOARDING_QUOTA_EXCEEDED.equals(eventName);
+    @Override
+    public String eventName() {
+        return eventNameValue;
     }
 }

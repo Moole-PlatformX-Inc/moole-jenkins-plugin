@@ -19,9 +19,12 @@ import java.util.logging.Logger;
  * also returned as {@link UnknownEvent} (logged) so a single bad event
  * doesn't kill the stream.
  */
+import io.jenkins.plugins.moole.event.events.DockerScanResultEvent;
+
 public final class EventDeserializer {
 
     private static final Logger LOG = Logger.getLogger(EventDeserializer.class.getName());
+
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
@@ -29,25 +32,18 @@ public final class EventDeserializer {
     public ScanEvent deserialize(@NonNull String eventName, @NonNull String dataJson) {
         try {
             return switch (eventName) {
-                case ConnectedEvent.NAME ->
-                        MAPPER.readValue(dataJson, ConnectedEvent.class);
+                case ConnectedEvent.NAME       -> MAPPER.readValue(dataJson, ConnectedEvent.class);
+                case RepoOnboardingEvent.NAME  -> MAPPER.readValue(dataJson, RepoOnboardingEvent.class);
+                case ScaScanResultEvent.NAME   -> MAPPER.readValue(dataJson, ScaScanResultEvent.class);
+                case SastScanResultEvent.NAME  -> MAPPER.readValue(dataJson, SastScanResultEvent.class);
+                case DockerScanResultEvent.NAME -> MAPPER.readValue(dataJson, DockerScanResultEvent.class);   // ← NEW
+                case ScanCompleteEvent.NAME    -> MAPPER.readValue(dataJson, ScanCompleteEvent.class);
 
-                case RepoOnboardingEvent.NAME ->
-                        MAPPER.readValue(dataJson, RepoOnboardingEvent.class);
-
-                case ScaScanResultEvent.NAME ->
-                        MAPPER.readValue(dataJson, ScaScanResultEvent.class);
-
-                case SastScanResultEvent.NAME ->
-                        MAPPER.readValue(dataJson, SastScanResultEvent.class);
-
-                case ScanCompleteEvent.NAME ->
-                        MAPPER.readValue(dataJson, ScanCompleteEvent.class);
-
-                // Shared payloads — set the event name explicitly after parsing.
                 case ScanTypeCompleteEvent.SCA,
-                     ScanTypeCompleteEvent.SAST -> {
-                    ScanTypeCompleteEvent partial = MAPPER.readValue(dataJson, ScanTypeCompleteEvent.class);
+                     ScanTypeCompleteEvent.SAST,
+                     ScanTypeCompleteEvent.DOCKER -> {                      // ← NEW
+                    ScanTypeCompleteEvent partial =
+                            MAPPER.readValue(dataJson, ScanTypeCompleteEvent.class);
                     yield new ScanTypeCompleteEvent(eventName, partial.repoId(), partial.message());
                 }
 
@@ -57,8 +53,13 @@ public final class EventDeserializer {
                      ErrorMessageEvent.SCA_QUOTA_EXCEEDED,
                      ErrorMessageEvent.REPO_SCA_SCAN_ERROR,
                      ErrorMessageEvent.SAST_QUOTA_EXCEEDED,
-                     ErrorMessageEvent.REPO_SAST_SCAN_ERROR -> {
-                    ErrorMessageEvent partial = MAPPER.readValue(dataJson, ErrorMessageEvent.class);
+                     ErrorMessageEvent.REPO_SAST_SCAN_ERROR,
+                     ErrorMessageEvent.NO_DOCKERFILE_FOUND,                 // ← NEW
+                     ErrorMessageEvent.DOCKER_QUOTA_EXCEEDED,               // ← NEW
+                     ErrorMessageEvent.REPO_DOCKER_SCAN_ERROR,         // ← NEW
+                     ErrorMessageEvent.REPO_DOCKER_SCAN_SKIP -> {          // ← NEW
+                    ErrorMessageEvent partial =
+                            MAPPER.readValue(dataJson, ErrorMessageEvent.class);
                     yield new ErrorMessageEvent(eventName, partial.message(), partial.repoUrl());
                 }
 

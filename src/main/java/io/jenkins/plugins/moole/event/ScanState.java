@@ -1,6 +1,7 @@
 package io.jenkins.plugins.moole.event;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
+import io.jenkins.plugins.moole.model.DockerResultData;
 import io.jenkins.plugins.moole.model.ScaResultData;
 import io.jenkins.plugins.moole.model.SastResultData;
 
@@ -31,6 +32,7 @@ public final class ScanState {
         FAILED,
         QUOTA_EXCEEDED,
         NO_BUILD_FILE,
+        NO_DOCKERFILE_FOUND,
         SCANNER_UNAVAILABLE,
         SKIPPED,
         TIMEOUT,
@@ -48,8 +50,10 @@ public final class ScanState {
 
     private Status scaStatus = Status.PENDING;
     private Status sastStatus = Status.PENDING;
+    private Status dockerStatus = Status.PENDING;
     private ScaResultData scaResult;
     private SastResultData sastResult;
+    private DockerResultData dockerResult;
     private String repoId;
     private String repoName;
     private String reportUrl;
@@ -68,6 +72,9 @@ public final class ScanState {
             this.sastStatus = status;
         }
     }
+    public void setDockerStatus(Status status) {         // ← NEW
+        if (this.dockerStatus == Status.PENDING && status != null) this.dockerStatus = status;
+    }
 
     /**
      * Reconciles tracked statuses against the authoritative {@code scanComplete}
@@ -75,12 +82,16 @@ public final class ScanState {
      * when an SSE event was missed during a reconnect.
      */
     public void reconcileFromScanComplete(@Nullable Status scaFromComplete,
-                                          @Nullable Status sastFromComplete) {
+                                          @Nullable Status sastFromComplete,
+                                          Status dockerFromComplete) {
         if (scaFromComplete != null && scaFromComplete != Status.UNKNOWN) {
             this.scaStatus = scaFromComplete;
         }
         if (sastFromComplete != null && sastFromComplete != Status.UNKNOWN) {
             this.sastStatus = sastFromComplete;
+        }
+        if (dockerFromComplete != null && dockerFromComplete != Status.UNKNOWN) {
+            this.dockerStatus = dockerFromComplete;
         }
         this.terminated = true;
     }
@@ -94,6 +105,7 @@ public final class ScanState {
     public void setSastResult(SastResultData r) {
         if (this.sastResult == null) this.sastResult = r;
     }
+    public void setDockerResult(DockerResultData r) { if (dockerResult == null) this.dockerResult = r; }   // ← NEW
 
     // ---- Other mutators ----
 
@@ -105,8 +117,10 @@ public final class ScanState {
 
     public Status scaStatus()  { return scaStatus; }
     public Status sastStatus() { return sastStatus; }
+    public Status dockerStatus() { return dockerStatus; }
     public Optional<ScaResultData>  scaResult()  { return Optional.ofNullable(scaResult); }
     public Optional<SastResultData> sastResult() { return Optional.ofNullable(sastResult); }
+    public Optional<DockerResultData> dockerResult() { return Optional.ofNullable(dockerResult); }
     public Optional<String> repoId()    { return Optional.ofNullable(repoId); }
     public Optional<String> repoName()  { return Optional.ofNullable(repoName); }
     public Optional<String> reportUrl() {

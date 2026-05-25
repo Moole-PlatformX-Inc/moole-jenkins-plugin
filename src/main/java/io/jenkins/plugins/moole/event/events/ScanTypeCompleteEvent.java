@@ -1,22 +1,25 @@
 package io.jenkins.plugins.moole.event.events;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
-/**
- * Shared payload for {@code scaScanComplete} and {@code sastScanComplete}.
- *
- * <p>These are informational — the terminal event is {@link ScanCompleteEvent}.
- */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record ScanTypeCompleteEvent(
-        String eventName,
-        String repoId,
-        String message
+        String eventNameValue,
+        @JsonProperty("repoId") String repoId,
+        @JsonProperty("message") String message
 ) implements ScanEvent {
 
-    public static final String SCA  = "scaScanComplete";
-    public static final String SAST = "sastScanComplete";
+    public static final String SCA    = "scaScanComplete";
+    public static final String SAST   = "sastScanComplete";
+    public static final String DOCKER = "dockerScanComplete";   // ← NEW
 
-    public boolean isSca()  { return SCA.equals(eventName); }
-    public boolean isSast() { return SAST.equals(eventName); }
+    @Override
+    public String eventName() {
+        return eventNameValue;
+    }
+
+    public boolean isSca()    { return SCA.equals(eventNameValue); }
+    public boolean isSast()   { return SAST.equals(eventNameValue); }
+    public boolean isDocker() { return DOCKER.equals(eventNameValue); }   // ← NEW
 }

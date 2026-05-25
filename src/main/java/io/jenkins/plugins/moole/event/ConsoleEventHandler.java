@@ -4,6 +4,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.console.HyperlinkNote;
 import hudson.model.TaskListener;
 import io.jenkins.plugins.moole.event.events.*;
+import io.jenkins.plugins.moole.model.DockerResultData;
 import io.jenkins.plugins.moole.model.ScaResultData;
 import io.jenkins.plugins.moole.model.SastResultData;
 import io.jenkins.plugins.moole.model.ScanSummary;
@@ -38,16 +39,37 @@ public final class ConsoleEventHandler {
      * event has been processed — caller should close the stream.
      */
     public boolean handle(@NonNull ScanEvent event) {
-        switch (event) {
-            case ConnectedEvent ce        -> onConnected(ce);
-            case RepoOnboardingEvent re   -> onRepoOnboarded(re);
-            case ErrorMessageEvent ee     -> onErrorMessage(ee);
-            case ScaScanResultEvent ssr   -> onScaResult(ssr);
-            case SastScanResultEvent ssr  -> onSastResult(ssr);
-            case ScanTypeCompleteEvent tc -> onScanTypeComplete(tc);
-            case ScanCompleteEvent sc     -> { onScanComplete(sc); return true; }
-            case UnknownEvent ue          -> onUnknown(ue);
+
+        if (event instanceof ConnectedEvent ce) {
+            onConnected(ce);
+
+        } else if (event instanceof RepoOnboardingEvent re) {
+            onRepoOnboarded(re);
+
+        } else if (event instanceof ErrorMessageEvent ee) {
+            onErrorMessage(ee);
+
+        } else if (event instanceof ScaScanResultEvent ssr) {
+            onScaResult(ssr);
+
+        } else if (event instanceof SastScanResultEvent ssr) {
+            onSastResult(ssr);
+
+        } else if (event instanceof DockerScanResultEvent dsr) {
+            onDockerResult(dsr);
+
+        } else if (event instanceof ScanTypeCompleteEvent tc) {
+            onScanTypeComplete(tc);
+
+        } else if (event instanceof ScanCompleteEvent sc) {
+            onScanComplete(sc);
+            return true;
+
         }
+        else if (event instanceof UnknownEvent ue) {
+            onUnknown(ue);
+        }
+
         return false;
     }
 
@@ -97,9 +119,26 @@ public final class ConsoleEventHandler {
                 state.setSastStatus(ScanState.Status.FAILED);
                 error("SAST scan failed: " + nullSafe(e.message()));
             }
+            case ErrorMessageEvent.NO_DOCKERFILE_FOUND -> {                    // ← NEW
+                state.setDockerStatus(ScanState.Status.NO_DOCKERFILE_FOUND);
+                warn("Dockerfile scan skipped — no Dockerfile found in workspace.");
+            }
+            case ErrorMessageEvent.DOCKER_QUOTA_EXCEEDED -> {                  // ← NEW
+                state.setDockerStatus(ScanState.Status.QUOTA_EXCEEDED);
+                warn("Dockerfile quota exceeded: " + nullSafe(e.message()));
+            }
+            case ErrorMessageEvent.REPO_DOCKER_SCAN_ERROR -> {                 // ← NEW
+                state.setDockerStatus(ScanState.Status.FAILED);
+                error("Dockerfile scan failed: " + nullSafe(e.message()));
+            }
+            case ErrorMessageEvent.REPO_DOCKER_SCAN_SKIP -> {                 // ← NEW
+                state.setDockerStatus(ScanState.Status.SKIPPED);
+                error("Dockerfile scan Skipped: " + nullSafe(e.message()));
+            }
             default -> warn("Backend event: " + e.eventName() + " — " + nullSafe(e.message()));
         }
     }
+
 
     private void onScaResult(ScaScanResultEvent e) {
         ScaResultData data = e.scanResult();
@@ -120,7 +159,15 @@ public final class ConsoleEventHandler {
         }
         printResultBox("SAST Results", null, data.scanSummary());
     }
-
+    private void onDockerResult(DockerScanResultEvent e) {                     // ← NEW
+        DockerResultData data = e.dockerResult();
+        state.setDockerResult(data);
+        if (data == null) {
+            warn("Dockerfile result event arrived with empty payload.");
+            return;
+        }
+        printResultBox("Dockerfile Results", data.dockerfilePath(), data.scanSummary());
+    }
     private void onScanTypeComplete(ScanTypeCompleteEvent e) {
         String elapsed = formatElapsed();
         if (e.isSca()) {
@@ -129,18 +176,22 @@ public final class ConsoleEventHandler {
         } else if (e.isSast()) {
             state.setSastStatus(ScanState.Status.COMPLETED);
             info("SAST scan complete (took " + elapsed + ")");
+        } else if (e.isDocker()) {                                            // ← NEW
+            state.setDockerStatus(ScanState.Status.COMPLETED);
+            info("Dockerfile scan complete (took " + elapsed + ")");
         }
     }
 
     private void onScanComplete(ScanCompleteEvent e) {
         state.reconcileFromScanComplete(
                 ScanState.Status.fromString(e.scaStatus()),
-                ScanState.Status.fromString(e.sastStatus()));
+                ScanState.Status.fromString(e.sastStatus()),
+                ScanState.Status.fromString(e.dockerStatus()));               // ← NEW arg
         state.setReportUrl(e.reportUrl());
-        if (e.repoId()   != null) state.setRepoId(e.repoId());
+        if (e.repoId() != null)   state.setRepoId(e.repoId());
         if (e.repoName() != null) state.setRepoName(e.repoName());
 
-        info("Scan complete (total: " + formatElapsed() + ")");
+        info("Scan complete.");
         if (e.reportUrl() != null && !e.reportUrl().isBlank()) {
             listener.getLogger().print("[Moole] Report: ");
             listener.getLogger().println(
@@ -162,16 +213,23 @@ public final class ConsoleEventHandler {
             lines.add("Build file : " + buildFile);
         }
         lines.add("Critical=" + red(String.valueOf(summary.critical()))
-                + "  High="   + red(String.valueOf(summary.high()))
+                + "  High=" + red(String.valueOf(summary.high()))
                 + "  Medium=" + yellow(String.valueOf(summary.medium()))
-                + "  Low="    + green(String.valueOf(summary.low())));
+                + "  Low=" + green(String.valueOf(summary.low())));
         printBox(lines);
     }
 
     private void printBox(List<String> lines) {
         String H = "─", V = "│", TL = "┏", TR = "┓", BL = "┗", BR = "┛";
-        try { "┏".codePointAt(0); } catch (Throwable t) {
-            H = "-"; V = "|"; TL = "+"; TR = "+"; BL = "+"; BR = "+";
+        try {
+            "┏".codePointAt(0);
+        } catch (Throwable t) {
+            H = "-";
+            V = "|";
+            TL = "+";
+            TR = "+";
+            BL = "+";
+            BR = "+";
         }
         int width = 0;
         for (String s : lines) width = Math.max(width, visLen(s));
@@ -187,9 +245,17 @@ public final class ConsoleEventHandler {
 
     // ---- Tone helpers ----
 
-    private void info(String msg)  { listener.getLogger().println(cyan("› ") + msg); }
-    private void warn(String msg)  { listener.getLogger().println(yellow("[!] ") + msg); }
-    private void error(String msg) { listener.error(msg); }
+    private void info(String msg) {
+        listener.getLogger().println(cyan("› ") + msg);
+    }
+
+    private void warn(String msg) {
+        listener.getLogger().println(yellow("[!] ") + msg);
+    }
+
+    private void error(String msg) {
+        listener.error(msg);
+    }
 
     // ---- Elapsed-time formatter ----
 
@@ -218,16 +284,39 @@ public final class ConsoleEventHandler {
     // ---- ANSI helpers ----
 
     private static final String RESET = "\u001B[0m";
-    private static String ansi(String code, String s) { return "\u001B[" + code + "m" + s + RESET; }
-    private static String bold(String s)   { return ansi("1", s); }
-    private static String red(String s)    { return ansi("31", s); }
-    private static String yellow(String s) { return ansi("33", s); }
-    private static String green(String s)  { return ansi("32", s); }
-    private static String cyan(String s)   { return ansi("36", s); }
+
+    private static String ansi(String code, String s) {
+        return "\u001B[" + code + "m" + s + RESET;
+    }
+
+    private static String bold(String s) {
+        return ansi("1", s);
+    }
+
+    private static String red(String s) {
+        return ansi("31", s);
+    }
+
+    private static String yellow(String s) {
+        return ansi("33", s);
+    }
+
+    private static String green(String s) {
+        return ansi("32", s);
+    }
+
+    private static String cyan(String s) {
+        return ansi("36", s);
+    }
 
     private static final java.util.regex.Pattern ANSI_RX =
             java.util.regex.Pattern.compile("\u001B\\[[;\\d]*m");
-    private static int visLen(String s) { return ANSI_RX.matcher(s).replaceAll("").length(); }
 
-    private static String nullSafe(String s) { return s == null ? "" : s; }
+    private static int visLen(String s) {
+        return ANSI_RX.matcher(s).replaceAll("").length();
+    }
+
+    private static String nullSafe(String s) {
+        return s == null ? "" : s;
+    }
 }

@@ -24,6 +24,14 @@
       <f:select field="sastSeverityThreshold"/>
     </f:entry>
 
+    <f:optionalBlock title="Scan Dockerfile (before build)"
+                     field="scanDockerfile"
+                     inline="true">
+      <f:entry title="Dockerfile severity threshold" field="dockerSeverityThreshold">
+        <f:select/>
+      </f:entry>
+    </f:optionalBlock>
+
     <f:entry title="Fail the build if errors occur">
       <f:checkbox field="failBuildOnErrors"/>
     </f:entry>

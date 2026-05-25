@@ -54,7 +54,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     private static final Set<String> ALLOWED_SEVERITIES =
             Set.of("low", "medium", "high", "critical");
 
-    public enum IssuesAction { CONTINUE, FAIL }
+    public enum IssuesAction {CONTINUE, FAIL}
 
     private String credentialsId;
     private String projectId;
@@ -62,52 +62,99 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     private String scaSeverityThreshold = "high";
     private String sastSeverityThreshold = "high";
     private boolean failBuildOnErrors = true;
+
+    private boolean scanDockerfile = false;
+    private String dockerSeverityThreshold = "high";
+
     private IssuesAction onIssuesFound = IssuesAction.CONTINUE;
 
     @DataBoundConstructor
-    public MooleBuilder() {}
+    public MooleBuilder() {
+    }
 
     // ---- Getters ----
-    public String getCredentialsId() { return credentialsId; }
-    public String getProjectId() { return projectId; }
+    public String getCredentialsId() {
+        return credentialsId;
+    }
+
+    public String getProjectId() {
+        return projectId;
+    }
+
     public String getEnvironment() {
         String v = Util.fixEmptyAndTrim(environment);
         return v != null ? v : "DEV";
     }
-    public String getScaSeverityThreshold()  { return scaSeverityThreshold; }
-    public String getSastSeverityThreshold() { return sastSeverityThreshold; }
-    public boolean isFailBuildOnErrors() { return failBuildOnErrors; }
-    public IssuesAction getOnIssuesFound() { return onIssuesFound; }
+
+    public String getScaSeverityThreshold() {
+        return scaSeverityThreshold;
+    }
+
+    public String getSastSeverityThreshold() {
+        return sastSeverityThreshold;
+    }
+
+    public boolean isFailBuildOnErrors() {
+        return failBuildOnErrors;
+    }
+
+    public IssuesAction getOnIssuesFound() {
+        return onIssuesFound;
+    }
 
     // ---- Setters ----
     @DataBoundSetter
     public void setCredentialsId(String credentialsId) {
         this.credentialsId = Util.fixEmptyAndTrim(credentialsId);
     }
+
     @DataBoundSetter
     public void setProjectId(String projectId) {
         this.projectId = Util.fixEmptyAndTrim(projectId);
     }
+
     @DataBoundSetter
     public void setEnvironment(String environment) {
         String v = Util.fixEmptyAndTrim(environment);
         this.environment = (v != null) ? v : "DEV";
     }
+
     @DataBoundSetter
     public void setScaSeverityThreshold(String v) {
         this.scaSeverityThreshold = sanitizeSeverity(v);
     }
+
     @DataBoundSetter
     public void setSastSeverityThreshold(String v) {
         this.sastSeverityThreshold = sanitizeSeverity(v);
     }
+
     @DataBoundSetter
     public void setFailBuildOnErrors(boolean failBuildOnErrors) {
         this.failBuildOnErrors = failBuildOnErrors;
     }
+
     @DataBoundSetter
     public void setOnIssuesFound(IssuesAction onIssuesFound) {
         this.onIssuesFound = (onIssuesFound != null) ? onIssuesFound : IssuesAction.CONTINUE;
+    }
+
+    @DataBoundSetter
+    public void setScanDockerfile(boolean scanDockerfile) {
+        this.scanDockerfile = scanDockerfile;
+    }
+
+    @DataBoundSetter
+    public void setDockerSeverityThreshold(String dockerSeverityThreshold) {
+        this.dockerSeverityThreshold = sanitizeSeverity(dockerSeverityThreshold);
+    }
+
+    public boolean isScanDockerfile() {
+        return scanDockerfile;
+    }
+
+    public String getDockerSeverityThreshold() {
+        return dockerSeverityThreshold;
     }
 
     private static String sanitizeSeverity(String v) {
@@ -187,7 +234,9 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                     getEnvironment(),
                     repo.repoUrl(),
                     repo.branch(),
-                    repo.commit());
+                    repo.commit(),
+                    scanDockerfile                    // ← NEW
+                    );
 
             MooleApiClient client = new MooleApiClient(
                     connectTimeout(), readTimeout(), streamTimeout());
@@ -242,17 +291,26 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         boolean sastTriggered = state.sastResult().isPresent()
                 && meetsThreshold(state.sastResult().get().scanSummary(), sastSeverityThreshold);
 
+        boolean dockerTriggered = false;
+        if (scanDockerfile && state.dockerStatus() == ScanState.Status.COMPLETED && state.dockerResult().isPresent()) {
+            dockerTriggered = meetsThreshold(state.dockerResult().get().scanSummary(), dockerSeverityThreshold);
+        }
+
         if (!shouldFail) {
-            if (scaTriggered)  listener.getLogger().println(yellow("[!] ")
+            if (scaTriggered) listener.getLogger().println(yellow("[!] ")
                     + "SCA threshold '" + scaSeverityThreshold + "' met (continuing as configured)");
+            if (dockerTriggered) listener.getLogger().println(
+                    "[!] Dockerfile threshold '" + dockerSeverityThreshold + "' met (continuing as configured)");
+
             if (sastTriggered) listener.getLogger().println(yellow("[!] ")
                     + "SAST threshold '" + sastSeverityThreshold + "' met (continuing as configured)");
             return;
         }
 
         List<String> reasons = new ArrayList<>();
-        if (scaTriggered)  reasons.add("SCA '"  + scaSeverityThreshold  + "'");
+        if (scaTriggered) reasons.add("SCA '" + scaSeverityThreshold + "'");
         if (sastTriggered) reasons.add("SAST '" + sastSeverityThreshold + "'");
+        if (dockerTriggered) reasons.add("Dockerfile '" + dockerSeverityThreshold + "'");
 
         if (!reasons.isEmpty()) {
             String msg = "Threshold met: " + String.join(", ", reasons);
@@ -281,7 +339,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         if (name == null) return null;
         String n = name.trim();
         if (n.startsWith("refs/heads/")) n = n.substring("refs/heads/".length());
-        if (n.startsWith("origin/"))     n = n.substring("origin/".length());
+        if (n.startsWith("origin/")) n = n.substring("origin/".length());
         return n;
     }
 
@@ -312,9 +370,9 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             EnvVars env = run.getEnvironment(listener);
             if (repoUrl == null) repoUrl = firstNonBlank(env.get("GIT_URL"),
                     env.get("GIT_URL_1"), env.get("GIT_URL_2"));
-            if (branch == null)  branch = normalizeBranch(firstNonBlank(env.get("GIT_BRANCH"),
+            if (branch == null) branch = normalizeBranch(firstNonBlank(env.get("GIT_BRANCH"),
                     env.get("BRANCH_NAME")));
-            if (commit == null)  commit = firstNonBlank(env.get("GIT_COMMIT"),
+            if (commit == null) commit = firstNonBlank(env.get("GIT_COMMIT"),
                     env.get("GIT_REVISION"), env.get("GIT_SHA"), env.get("SHA1"));
         }
         if (repoUrl == null || branch == null) {
@@ -346,22 +404,43 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         String t = (threshold == null ? "high" : threshold).trim().toLowerCase(Locale.ROOT);
         return switch (t) {
             case "critical" -> s.critical() > 0;
-            case "high"     -> s.critical() + s.high() > 0;
-            case "medium"   -> s.critical() + s.high() + s.medium() > 0;
-            case "low"      -> s.totalFindings() > 0;
-            default         -> s.critical() + s.high() > 0;
+            case "high" -> s.critical() + s.high() > 0;
+            case "medium" -> s.critical() + s.high() + s.medium() > 0;
+            case "low" -> s.totalFindings() > 0;
+            default -> s.critical() + s.high() > 0;
         };
     }
 
     // ---- ANSI helpers (kept private — used only for non-handler output) ----
     private static final String RESET = "\u001B[0m";
-    private static String ansi(String code, String s) { return "\u001B[" + code + "m" + s + RESET; }
-    private static String bold(String s)    { return ansi("1", s); }
-    private static String yellow(String s)  { return ansi("33", s); }
-    private static String green(String s)   { return ansi("32", s); }
-    private static String cyan(String s)    { return ansi("36", s); }
-    private static String redBg(String s)   { return ansi("41;1", s); }
-    private static String nullSafe(String s) { return s == null ? "(none)" : s; }
+
+    private static String ansi(String code, String s) {
+        return "\u001B[" + code + "m" + s + RESET;
+    }
+
+    private static String bold(String s) {
+        return ansi("1", s);
+    }
+
+    private static String yellow(String s) {
+        return ansi("33", s);
+    }
+
+    private static String green(String s) {
+        return ansi("32", s);
+    }
+
+    private static String cyan(String s) {
+        return ansi("36", s);
+    }
+
+    private static String redBg(String s) {
+        return ansi("41;1", s);
+    }
+
+    private static String nullSafe(String s) {
+        return s == null ? "(none)" : s;
+    }
 
     // ============================================================
     // Descriptor (unchanged from Step 5)
@@ -413,12 +492,15 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             checkPermission(item);
             return severityItems();
         }
+        public ListBoxModel doFillDockerSeverityThresholdItems() {
+            return severityItems();   // reuse the existing helper that builds critical/high/medium/low
+        }
 
         private static ListBoxModel severityItems() {
             ListBoxModel m = new ListBoxModel();
-            m.add("Low",      "low");
-            m.add("Medium",   "medium");
-            m.add("High",     "high");
+            m.add("Low", "low");
+            m.add("Medium", "medium");
+            m.add("High", "high");
             m.add("Critical", "critical");
             return m;
         }
@@ -433,10 +515,16 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             m.add("— select —", "");
 
             String credId = Util.fixEmptyAndTrim(credentialsId);
-            if (credId == null) { selectCurrent(m, current); return m; }
+            if (credId == null) {
+                selectCurrent(m, current);
+                return m;
+            }
 
             MooleApiToken cred = lookupToken(item, credId);
-            if (cred == null) { selectCurrent(m, current); return m; }
+            if (cred == null) {
+                selectCurrent(m, current);
+                return m;
+            }
 
             try {
                 List<ProjectWithEnvs> projects = fetchProjectsAndEnvs(cred);
@@ -467,13 +555,22 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             m.add("— select —", "");
 
             String credId = Util.fixEmptyAndTrim(credentialsId);
-            if (credId == null) { selectCurrent(m, current); return m; }
+            if (credId == null) {
+                selectCurrent(m, current);
+                return m;
+            }
 
             MooleApiToken cred = lookupToken(item, credId);
-            if (cred == null) { selectCurrent(m, current); return m; }
+            if (cred == null) {
+                selectCurrent(m, current);
+                return m;
+            }
 
             String pid = Util.fixEmptyAndTrim(projectId);
-            if (pid == null) { selectCurrent(m, current); return m; }
+            if (pid == null) {
+                selectCurrent(m, current);
+                return m;
+            }
 
             try {
                 List<ProjectWithEnvs> projects = fetchProjectsAndEnvs(cred);
@@ -533,11 +630,19 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             if (current == null) return;
             boolean matched = false;
             for (ListBoxModel.Option o : m) {
-                if (current.equals(o.value)) { o.selected = true; matched = true; break; }
+                if (current.equals(o.value)) {
+                    o.selected = true;
+                    matched = true;
+                    break;
+                }
             }
             if (!matched) {
                 for (ListBoxModel.Option o : m) {
-                    if (current.equalsIgnoreCase(o.name)) { o.selected = true; matched = true; break; }
+                    if (current.equalsIgnoreCase(o.name)) {
+                        o.selected = true;
+                        matched = true;
+                        break;
+                    }
                 }
             }
             if (!matched) {
@@ -618,7 +723,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                 if (arr == null || !arr.isArray()) return out;
 
                 for (JsonNode p : arr) {
-                    String pid  = textOrNull(p, "projectId");
+                    String pid = textOrNull(p, "projectId");
                     String name = textOrNull(p, "projectName");
                     if (pid == null || name == null) continue;
 
@@ -626,7 +731,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                     JsonNode envsNode = p.get("envs");
                     if (envsNode != null && envsNode.isArray()) {
                         for (JsonNode e : envsNode) {
-                            String eid   = textOrNull(e, "envId");
+                            String eid = textOrNull(e, "envId");
                             String ename = textOrNull(e, "envName");
                             if (eid != null && ename != null) {
                                 envs.add(new EnvOption(eid, ename));
@@ -641,10 +746,17 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return out;
         }
 
-        /** Internal exception so descriptor methods can give useful failure messages. */
+        /**
+         * Internal exception so descriptor methods can give useful failure messages.
+         */
         private static final class LookupFailedException extends Exception {
-            LookupFailedException(String msg) { super(msg); }
-            LookupFailedException(String msg, Throwable cause) { super(msg, cause); }
+            LookupFailedException(String msg) {
+                super(msg);
+            }
+
+            LookupFailedException(String msg, Throwable cause) {
+                super(msg, cause);
+            }
         }
 
         private static String textOrNull(JsonNode node, String field) {
