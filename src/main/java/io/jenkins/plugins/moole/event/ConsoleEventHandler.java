@@ -254,7 +254,7 @@ public final class ConsoleEventHandler {
     }
 
     private void error(String msg) {
-        listener.error(msg);
+        listener.getLogger().println(red("ERROR: ") + msg);
     }
 
     // ---- Elapsed-time formatter ----
