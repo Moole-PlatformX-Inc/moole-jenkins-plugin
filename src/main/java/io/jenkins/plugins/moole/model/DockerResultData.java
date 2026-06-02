@@ -14,8 +14,5 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 public record DockerResultData(
         @JsonProperty("repoId") String repoId,
         @JsonProperty("scanResultId") String scanResultId,
-        @JsonProperty("envId") String envId,
-        @JsonProperty("envName") String envName,
-        @JsonProperty("dockerfilePath") String dockerfilePath,
         @JsonProperty("scanSummary") ScanSummary scanSummary
 ) { }

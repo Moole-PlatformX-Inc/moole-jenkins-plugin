@@ -166,7 +166,7 @@ public final class ConsoleEventHandler {
             warn("Dockerfile result event arrived with empty payload.");
             return;
         }
-        printResultBox("Dockerfile Results", data.dockerfilePath(), data.scanSummary());
+        printResultBox("Dockerfile Results", "Docker File", data.scanSummary());
     }
     private void onScanTypeComplete(ScanTypeCompleteEvent e) {
         String elapsed = formatElapsed();
