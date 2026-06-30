@@ -25,13 +25,16 @@ public final class ConsoleEventHandler {
     private final TaskListener listener;
     private final ScanState state;
     private final long scanStartNanos;
+    private final boolean scanDockerfile;
 
     public ConsoleEventHandler(@NonNull TaskListener listener,
                                @NonNull ScanState state,
-                               long scanStartNanos) {
+                               long scanStartNanos,
+                               boolean scanDockerfile) {
         this.listener = listener;
         this.state = state;
         this.scanStartNanos = scanStartNanos;
+        this.scanDockerfile = scanDockerfile;
     }
 
     /**
@@ -131,9 +134,9 @@ public final class ConsoleEventHandler {
                 state.setDockerStatus(ScanState.Status.FAILED);
                 error("Dockerfile scan failed: " + nullSafe(e.message()));
             }
-            case ErrorMessageEvent.REPO_DOCKER_SCAN_SKIP -> {                 // ← NEW
+            case ErrorMessageEvent.REPO_DOCKER_SCAN_SKIP -> {
                 state.setDockerStatus(ScanState.Status.SKIPPED);
-                error("Dockerfile scan Skipped: " + nullSafe(e.message()));
+                info("Dockerfile scan Skipped: " + nullSafe(e.message()));
             }
             default -> warn("Backend event: " + e.eventName() + " — " + nullSafe(e.message()));
         }
@@ -176,9 +179,14 @@ public final class ConsoleEventHandler {
         } else if (e.isSast()) {
             state.setSastStatus(ScanState.Status.COMPLETED);
             info("SAST scan complete (took " + elapsed + ")");
-        } else if (e.isDocker()) {                                            // ← NEW
-            state.setDockerStatus(ScanState.Status.COMPLETED);
-            info("Dockerfile scan complete (took " + elapsed + ")");
+        } else if (e.isDocker()) {
+            // Announce completion ONLY for a genuinely successful scan. Any failure/
+            // skip/no-dockerfile event sets dockerStatus away from PENDING before this
+            // event arrives, so a non-PENDING status here means "do not announce".
+            if (scanDockerfile && state.dockerStatus() == ScanState.Status.PENDING) {
+                state.setDockerStatus(ScanState.Status.COMPLETED);
+                info("Dockerfile scan complete (took " + elapsed + ")");
+            }
         }
     }
 

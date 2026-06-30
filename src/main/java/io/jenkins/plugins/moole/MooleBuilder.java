@@ -251,7 +251,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             // --- 5. Stream SSE events ---
             URI eventsUri = MooleApiClient.defaultEventsUri(submitResp.scanId());
 
-            ConsoleEventHandler handler = new ConsoleEventHandler(listener, state, scanStartNanos);
+            ConsoleEventHandler handler = new ConsoleEventHandler(listener, state, scanStartNanos, scanDockerfile);
             client.streamEvents(eventsUri, apiToken, handler, state);
 
         } catch (MooleApiException e) {
@@ -335,15 +335,56 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     }
 
     // ---- Repo metadata resolution ----
-    private static String normalizeBranch(String name) {
+    private static String normalizeBranch(String name, Set<String> remoteNames) {
         if (name == null) return null;
         String n = name.trim();
-        if (n.startsWith("refs/heads/")) n = n.substring("refs/heads/".length());
-        if (n.startsWith("origin/")) n = n.substring("origin/".length());
+        if (n.isEmpty()) return n;
+
+        // Local ref: refs/heads/<branch> -> <branch>
+        if (n.startsWith("refs/heads/")) {
+            return n.substring("refs/heads/".length());
+        }
+        // Remote-tracking ref: refs/remotes/<remote>/<branch> -> <branch>
+        // The segment after the prefix is ALWAYS the remote name.
+        if (n.startsWith("refs/remotes/")) {
+            return dropFirstSegment(n.substring("refs/remotes/".length()));
+        }
+        // Short remote-tracking ref: remotes/<remote>/<branch> -> <branch>
+        if (n.startsWith("remotes/")) {
+            return dropFirstSegment(n.substring("remotes/".length()));
+        }
+        // Any other fully-qualified ref (tags, refs/pull/...) -> leave untouched.
+        if (n.startsWith("refs/")) {
+            return n;
+        }
+        // Bare shorthand "<remote>/<branch>" (e.g. GIT_BRANCH=origin/main):
+        // only strip when the first segment is a CONFIGURED remote, so that
+        // real branch names with slashes (feature/x) are preserved.
+        int slash = n.indexOf('/');
+        if (slash > 0 && remoteNames != null
+                && remoteNames.contains(n.substring(0, slash))) {
+            return n.substring(slash + 1);
+        }
         return n;
     }
+    private static String dropFirstSegment(String n) {
+        int slash = n.indexOf('/');
+        return slash >= 0 ? n.substring(slash + 1) : n;
+    }
 
-    private static String firstNonBlank(String... s) {
+    private static Set<String> resolveRemoteNames(GitSCM git) {
+        Set<String> names = new HashSet<>();
+        names.add("origin");
+        if (git != null) {
+            for (UserRemoteConfig rc : git.getUserRemoteConfigs()) {
+                String nm = rc.getName();
+                if (nm != null && !nm.trim().isEmpty()) names.add(nm.trim());
+            }
+        }
+        return names;
+    }
+
+        private static String firstNonBlank(String... s) {
         if (s == null) return null;
         for (String v : s) if (v != null && !v.trim().isEmpty()) return v.trim();
         return null;
@@ -352,6 +393,15 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     private RepoDetails resolveRepoDetails(Run<?, ?> run, TaskListener listener)
             throws IOException, InterruptedException {
         String repoUrl = null, branch = null, commit = null;
+
+        // Resolve configured remotes once (used to disambiguate "<remote>/<branch>").
+        GitSCM gitScm = null;
+        Job<?, ?> job = run.getParent();
+        if (job instanceof AbstractProject) {
+            SCM scm = ((AbstractProject<?, ?>) job).getScm();
+            if (scm instanceof GitSCM) gitScm = (GitSCM) scm;
+        }
+        Set<String> remoteNames = resolveRemoteNames(gitScm);
 
         BuildData buildData = run.getAction(BuildData.class);
         if (buildData != null) {
@@ -362,7 +412,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                 commit = rev.getSha1String();
                 if (rev.getBranches() != null && !rev.getBranches().isEmpty()) {
                     Branch br = rev.getBranches().iterator().next();
-                    branch = normalizeBranch(br.getName());
+                    branch = normalizeBranch(br.getName(), remoteNames);
                 }
             }
         }
@@ -370,24 +420,20 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             EnvVars env = run.getEnvironment(listener);
             if (repoUrl == null) repoUrl = firstNonBlank(env.get("GIT_URL"),
                     env.get("GIT_URL_1"), env.get("GIT_URL_2"));
-            if (branch == null) branch = normalizeBranch(firstNonBlank(env.get("GIT_BRANCH"),
-                    env.get("BRANCH_NAME")));
+            if (branch == null) branch = normalizeBranch(firstNonBlank(
+                    env.get("GIT_LOCAL_BRANCH"), env.get("GIT_BRANCH"),
+                    env.get("BRANCH_NAME")), remoteNames);
             if (commit == null) commit = firstNonBlank(env.get("GIT_COMMIT"),
                     env.get("GIT_REVISION"), env.get("GIT_SHA"), env.get("SHA1"));
         }
         if (repoUrl == null || branch == null) {
-            Job<?, ?> job = run.getParent();
-            if (job instanceof AbstractProject) {
-                SCM scm = ((AbstractProject<?, ?>) job).getScm();
-                if (scm instanceof GitSCM) {
-                    GitSCM git = (GitSCM) scm;
-                    if (repoUrl == null) {
-                        List<UserRemoteConfig> remotes = git.getUserRemoteConfigs();
-                        if (!remotes.isEmpty()) repoUrl = remotes.get(0).getUrl();
-                    }
-                    if (branch == null && !git.getBranches().isEmpty()) {
-                        branch = normalizeBranch(git.getBranches().get(0).getName());
-                    }
+            if (gitScm != null) {
+                if (repoUrl == null) {
+                    List<UserRemoteConfig> remotes = gitScm.getUserRemoteConfigs();
+                    if (!remotes.isEmpty()) repoUrl = remotes.get(0).getUrl();
+                }
+                if (branch == null && !gitScm.getBranches().isEmpty()) {
+                    branch = normalizeBranch(gitScm.getBranches().get(0).getName(), remoteNames);
                 }
             }
         }
@@ -395,7 +441,6 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         if (commit == null) commit = "unknown";
         return new RepoDetails(repoUrl, branch, commit);
     }
-
     /**
      * Evaluates whether a {@link ScanSummary} meets or exceeds a configured severity threshold.
      */
