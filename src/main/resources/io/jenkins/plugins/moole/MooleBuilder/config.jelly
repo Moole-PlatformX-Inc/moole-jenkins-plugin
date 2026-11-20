@@ -24,6 +24,12 @@
       <f:select field="sastSeverityThreshold"/>
     </f:entry>
 
+    <!-- IaC severity threshold -->
+    <f:entry title="IaC severity threshold"
+             description="Applies when the build is set to fail on issues. Off: IaC findings are reported but never fail the build.">
+      <f:select field="iacSeverityThreshold"/>
+    </f:entry>
+
     <f:entry title="Fail the build if errors occur">
       <f:checkbox field="failBuildOnErrors"/>
     </f:entry>

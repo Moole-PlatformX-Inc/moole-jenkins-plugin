@@ -15,6 +15,7 @@ public record ScanCompleteEvent(
         String repoName,
         String scaStatus,
         String sastStatus,
+        String iacStatus,
         String reportUrl
 ) implements ScanEvent {
 

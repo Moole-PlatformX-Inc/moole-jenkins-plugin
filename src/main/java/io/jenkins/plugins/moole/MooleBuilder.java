@@ -54,6 +54,9 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     private static final Set<String> ALLOWED_SEVERITIES =
             Set.of("low", "medium", "high", "critical");
 
+    /** IaC threshold value meaning "IaC findings never fail the build". */
+    private static final String IAC_OFF = "off";
+
     public enum IssuesAction { CONTINUE, FAIL }
 
     private String credentialsId;
@@ -61,6 +64,8 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     private String environment = "DEV";
     private String scaSeverityThreshold = "high";
     private String sastSeverityThreshold = "high";
+    /** Null (jobs saved before IaC existed) and "off": IaC findings never fail the build. */
+    private String iacSeverityThreshold;
     private boolean failBuildOnErrors = true;
     private IssuesAction onIssuesFound = IssuesAction.CONTINUE;
 
@@ -76,6 +81,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     }
     public String getScaSeverityThreshold()  { return scaSeverityThreshold; }
     public String getSastSeverityThreshold() { return sastSeverityThreshold; }
+    public String getIacSeverityThreshold()  { return iacSeverityThreshold != null ? iacSeverityThreshold : IAC_OFF; }
     public boolean isFailBuildOnErrors() { return failBuildOnErrors; }
     public IssuesAction getOnIssuesFound() { return onIssuesFound; }
 
@@ -100,6 +106,11 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     @DataBoundSetter
     public void setSastSeverityThreshold(String v) {
         this.sastSeverityThreshold = sanitizeSeverity(v);
+    }
+    @DataBoundSetter
+    public void setIacSeverityThreshold(String v) {
+        String t = v == null ? IAC_OFF : v.trim().toLowerCase(Locale.ROOT);
+        this.iacSeverityThreshold = ALLOWED_SEVERITIES.contains(t) ? t : IAC_OFF;
     }
     @DataBoundSetter
     public void setFailBuildOnErrors(boolean failBuildOnErrors) {
@@ -241,18 +252,24 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                 && meetsThreshold(state.scaResult().get().scanSummary(), scaSeverityThreshold);
         boolean sastTriggered = state.sastResult().isPresent()
                 && meetsThreshold(state.sastResult().get().scanSummary(), sastSeverityThreshold);
+        String iacThreshold = getIacSeverityThreshold();
+        boolean iacTriggered = !IAC_OFF.equals(iacThreshold) && state.iacResult().isPresent()
+                && meetsThreshold(state.iacResult().get().scanSummary(), iacThreshold);
 
         if (!shouldFail) {
             if (scaTriggered)  listener.getLogger().println(yellow("[!] ")
                     + "SCA threshold '" + scaSeverityThreshold + "' met (continuing as configured)");
             if (sastTriggered) listener.getLogger().println(yellow("[!] ")
                     + "SAST threshold '" + sastSeverityThreshold + "' met (continuing as configured)");
+            if (iacTriggered)  listener.getLogger().println(yellow("[!] ")
+                    + "IaC threshold '" + iacThreshold + "' met (continuing as configured)");
             return;
         }
 
         List<String> reasons = new ArrayList<>();
         if (scaTriggered)  reasons.add("SCA '"  + scaSeverityThreshold  + "'");
         if (sastTriggered) reasons.add("SAST '" + sastSeverityThreshold + "'");
+        if (iacTriggered)  reasons.add("IaC '"  + iacThreshold          + "'");
 
         if (!reasons.isEmpty()) {
             String msg = "Threshold met: " + String.join(", ", reasons);
@@ -412,6 +429,13 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         public ListBoxModel doFillSastSeverityThresholdItems(@AncestorInPath Item item) {
             checkPermission(item);
             return severityItems();
+        }
+
+        public ListBoxModel doFillIacSeverityThresholdItems(@AncestorInPath Item item) {
+            checkPermission(item);
+            ListBoxModel m = severityItems();
+            m.add(0, new ListBoxModel.Option("Off (never fail the build)", IAC_OFF));
+            return m;
         }
 
         private static ListBoxModel severityItems() {

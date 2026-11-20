@@ -62,6 +62,16 @@ public final class EventDeserializer {
                     yield new ErrorMessageEvent(eventName, partial.message(), partial.repoUrl());
                 }
 
+                case IacScanResultEvent.NAME ->
+                        MAPPER.readValue(dataJson, IacScanResultEvent.class);
+
+                case IacStatusEvent.COMPLETE,
+                     IacStatusEvent.ERROR,
+                     IacStatusEvent.NO_IAC_FOUND -> {
+                    IacStatusEvent partial = MAPPER.readValue(dataJson, IacStatusEvent.class);
+                    yield new IacStatusEvent(eventName, partial.repoId(), partial.message(), partial.repoUrl());
+                }
+
                 default -> {
                     LOG.fine("Unrecognized SSE event: " + eventName);
                     yield new UnknownEvent(eventName, dataJson);
