@@ -1,6 +1,7 @@
 package io.jenkins.plugins.moole.event;
 
 import edu.umd.cs.findbugs.annotations.Nullable;
+import io.jenkins.plugins.moole.model.IacResultData;
 import io.jenkins.plugins.moole.model.ScaResultData;
 import io.jenkins.plugins.moole.model.SastResultData;
 
@@ -50,6 +51,8 @@ public final class ScanState {
     private Status sastStatus = Status.PENDING;
     private ScaResultData scaResult;
     private SastResultData sastResult;
+    private Status iacStatus = Status.PENDING;
+    private IacResultData iacResult;
     private String repoId;
     private String repoName;
     private String reportUrl;
@@ -84,6 +87,28 @@ public final class ScanState {
         }
         this.terminated = true;
     }
+
+    // ---- IaC (kept apart from SCA/SAST) ----
+
+    public void setIacStatus(Status status) {
+        if (iacStatus == Status.PENDING && status != null) {
+            this.iacStatus = status;
+        }
+    }
+
+    public void setIacResult(IacResultData r) {
+        if (this.iacResult == null) this.iacResult = r;
+    }
+
+    /** The terminal {@code scanComplete}'s iacStatus wins, as for SCA/SAST; absent from older backends. */
+    public void reconcileIacFromScanComplete(@Nullable Status iacFromComplete) {
+        if (iacFromComplete != null && iacFromComplete != Status.UNKNOWN) {
+            this.iacStatus = iacFromComplete;
+        }
+    }
+
+    public Status iacStatus() { return iacStatus; }
+    public Optional<IacResultData> iacResult() { return Optional.ofNullable(iacResult); }
 
     // ---- Result mutators (first-write-wins) ----
 

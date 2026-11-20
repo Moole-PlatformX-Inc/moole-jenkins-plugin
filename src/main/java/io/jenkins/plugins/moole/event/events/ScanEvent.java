@@ -16,6 +16,8 @@ public sealed interface ScanEvent
         SastScanResultEvent,
         ScanTypeCompleteEvent,
         ScanCompleteEvent,
+        IacScanResultEvent,
+        IacStatusEvent,
         UnknownEvent {
 
     /** The SSE event name. */

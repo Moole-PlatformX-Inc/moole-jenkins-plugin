@@ -4,12 +4,15 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.console.HyperlinkNote;
 import hudson.model.TaskListener;
 import io.jenkins.plugins.moole.event.events.*;
+import io.jenkins.plugins.moole.model.IacResultData;
 import io.jenkins.plugins.moole.model.ScaResultData;
 import io.jenkins.plugins.moole.model.SastResultData;
 import io.jenkins.plugins.moole.model.ScanSummary;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * Receives {@link ScanEvent}s as they arrive from the SSE stream and renders
@@ -20,6 +23,8 @@ import java.util.List;
  * elapsed wall-clock time since the scan was submitted.
  */
 public final class ConsoleEventHandler {
+
+    private static final Logger LOG = Logger.getLogger(ConsoleEventHandler.class.getName());
 
     private final TaskListener listener;
     private final ScanState state;
@@ -45,6 +50,8 @@ public final class ConsoleEventHandler {
             case ScaScanResultEvent ssr   -> onScaResult(ssr);
             case SastScanResultEvent ssr  -> onSastResult(ssr);
             case ScanTypeCompleteEvent tc -> onScanTypeComplete(tc);
+            case IacScanResultEvent ir    -> onIacResult(ir);
+            case IacStatusEvent is        -> onIacStatus(is);
             case ScanCompleteEvent sc     -> { onScanComplete(sc); return true; }
             case UnknownEvent ue          -> onUnknown(ue);
         }
@@ -121,14 +128,64 @@ public final class ConsoleEventHandler {
         printResultBox("SAST Results", null, data.scanSummary());
     }
 
+    /**
+     * scaScanComplete / sastScanComplete arrive for every outcome, so they only report the time
+     * and mark the scan done when nothing else set its status first: an earlier error, skip or
+     * quota event keeps its status (scanComplete settles it in the end).
+     */
     private void onScanTypeComplete(ScanTypeCompleteEvent e) {
         String elapsed = formatElapsed();
         if (e.isSca()) {
-            state.setScaStatus(ScanState.Status.COMPLETED);
-            info("SCA scan complete (took " + elapsed + ")");
+            if (state.scaStatus() == ScanState.Status.PENDING) {
+                state.setScaStatus(ScanState.Status.COMPLETED);
+            }
+            info("SCA scan finished (took " + elapsed + ")");
         } else if (e.isSast()) {
-            state.setSastStatus(ScanState.Status.COMPLETED);
-            info("SAST scan complete (took " + elapsed + ")");
+            if (state.sastStatus() == ScanState.Status.PENDING) {
+                state.setSastStatus(ScanState.Status.COMPLETED);
+            }
+            info("SAST scan finished (took " + elapsed + ")");
+        }
+    }
+
+    // ---- IaC (kept apart from SCA/SAST) ----
+
+    private void onIacResult(IacScanResultEvent e) {
+        IacResultData data = e.iacResult();
+        state.setIacResult(data);
+        if (data == null) {
+            warn("IaC result event arrived with empty payload.");
+            return;
+        }
+        ScanSummary summary = data.scanSummary() == null ? ScanSummary.empty() : data.scanSummary();
+        List<String> lines = new ArrayList<>();
+        lines.add(bold("IaC Results") + " — " + summary.totalFindings() + " findings");
+        if (data.frameworks() != null && !data.frameworks().isEmpty()) {
+            lines.add("Frameworks : " + String.join(", ", data.frameworks()));
+        }
+        lines.add("Critical=" + red(String.valueOf(summary.critical()))
+                + "  High="   + red(String.valueOf(summary.high()))
+                + "  Medium=" + yellow(String.valueOf(summary.medium()))
+                + "  Low="    + green(String.valueOf(summary.low())));
+        printBox(lines);
+    }
+
+    /**
+     * iacScanComplete arrives for every outcome, so it only reports the time; the outcome comes
+     * from iacScanError / noIacFound and, finally, scanComplete's iacStatus.
+     */
+    private void onIacStatus(IacStatusEvent e) {
+        switch (e.eventName()) {
+            case IacStatusEvent.NO_IAC_FOUND -> {
+                state.setIacStatus(ScanState.Status.SKIPPED);
+                info("IaC scan skipped — no IaC files found.");
+            }
+            case IacStatusEvent.ERROR -> {
+                state.setIacStatus(ScanState.Status.FAILED);
+                error(e.message() == null || e.message().isBlank() ? "IaC scan failed." : e.message());
+            }
+            case IacStatusEvent.COMPLETE -> info("IaC scan finished (took " + formatElapsed() + ")");
+            default -> { }
         }
     }
 
@@ -136,6 +193,7 @@ public final class ConsoleEventHandler {
         state.reconcileFromScanComplete(
                 ScanState.Status.fromString(e.scaStatus()),
                 ScanState.Status.fromString(e.sastStatus()));
+        state.reconcileIacFromScanComplete(ScanState.Status.fromString(e.iacStatus()));
         state.setReportUrl(e.reportUrl());
         if (e.repoId()   != null) state.setRepoId(e.repoId());
         if (e.repoName() != null) state.setRepoName(e.repoName());
@@ -148,8 +206,12 @@ public final class ConsoleEventHandler {
         }
     }
 
+    /**
+     * Events this plugin version doesn't know (e.g. the Dockerfile-scan events) stay out of the
+     * build console; they go to the Jenkins log at FINE, visible with a log recorder for this class.
+     */
     private void onUnknown(UnknownEvent e) {
-        info("Ignoring unknown event: " + e.eventName());
+        LOG.log(Level.FINE, "Ignoring unknown Moole event: {0}", e.eventName());
     }
 
     // ---- Console rendering ----
