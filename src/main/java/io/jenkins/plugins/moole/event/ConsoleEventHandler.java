@@ -1,5 +1,6 @@
 package io.jenkins.plugins.moole.event;
 
+import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.console.HyperlinkNote;
 import hudson.model.TaskListener;
@@ -9,6 +10,8 @@ import io.jenkins.plugins.moole.model.ScaResultData;
 import io.jenkins.plugins.moole.model.SastResultData;
 import io.jenkins.plugins.moole.model.ScanSummary;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.logging.Level;
@@ -29,13 +32,16 @@ public final class ConsoleEventHandler {
     private final TaskListener listener;
     private final ScanState state;
     private final long scanStartNanos;
+    private final ConsoleStyle style;
 
     public ConsoleEventHandler(@NonNull TaskListener listener,
                                @NonNull ScanState state,
-                               long scanStartNanos) {
+                               long scanStartNanos,
+                               @NonNull ConsoleStyle style) {
         this.listener = listener;
         this.state = state;
         this.scanStartNanos = scanStartNanos;
+        this.style = style;
     }
 
     /**
@@ -159,14 +165,11 @@ public final class ConsoleEventHandler {
         }
         ScanSummary summary = data.scanSummary() == null ? ScanSummary.empty() : data.scanSummary();
         List<String> lines = new ArrayList<>();
-        lines.add(bold("IaC Results") + " — " + summary.totalFindings() + " findings");
+        lines.add(style.bold("IaC Results") + " — " + summary.totalFindings() + " findings");
         if (data.frameworks() != null && !data.frameworks().isEmpty()) {
             lines.add("Frameworks : " + String.join(", ", data.frameworks()));
         }
-        lines.add("Critical=" + red(String.valueOf(summary.critical()))
-                + "  High="   + red(String.valueOf(summary.high()))
-                + "  Medium=" + yellow(String.valueOf(summary.medium()))
-                + "  Low="    + green(String.valueOf(summary.low())));
+        lines.add(severityLine(summary));
         printBox(lines);
     }
 
@@ -199,10 +202,31 @@ public final class ConsoleEventHandler {
         if (e.repoName() != null) state.setRepoName(e.repoName());
 
         info("Scan complete (total: " + formatElapsed() + ")");
-        if (e.reportUrl() != null && !e.reportUrl().isBlank()) {
+        String reportUrl = e.reportUrl();
+        if (reportUrl != null && !reportUrl.isBlank()) {
             listener.getLogger().print("[Moole] Report: ");
-            listener.getLogger().println(
-                    HyperlinkNote.encodeTo(e.reportUrl(), bold("Open full report")));
+            if (isLinkable(reportUrl)) {
+                listener.getLogger().println(
+                        HyperlinkNote.encodeTo(reportUrl, style.bold("Open full report")));
+            } else {
+                listener.getLogger().println(reportUrl);
+            }
+        }
+    }
+
+    /**
+     * Only absolute http(s) URLs become console hyperlinks, so a bad backend value can't
+     * inject a {@code javascript:} or {@code data:} link into the build page.
+     */
+    static boolean isLinkable(@CheckForNull String url) {
+        if (url == null) return false;
+        try {
+            URI uri = new URI(url);
+            String scheme = uri.getScheme();
+            return uri.getHost() != null
+                    && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme));
+        } catch (URISyntaxException e) {
+            return false;
         }
     }
 
@@ -219,15 +243,19 @@ public final class ConsoleEventHandler {
     private void printResultBox(String title, String buildFile, ScanSummary summary) {
         if (summary == null) summary = ScanSummary.empty();
         List<String> lines = new ArrayList<>();
-        lines.add(bold(title) + " — " + summary.totalFindings() + " findings");
+        lines.add(style.bold(title) + " — " + summary.totalFindings() + " findings");
         if (buildFile != null && !buildFile.isBlank()) {
             lines.add("Build file : " + buildFile);
         }
-        lines.add("Critical=" + red(String.valueOf(summary.critical()))
-                + "  High="   + red(String.valueOf(summary.high()))
-                + "  Medium=" + yellow(String.valueOf(summary.medium()))
-                + "  Low="    + green(String.valueOf(summary.low())));
+        lines.add(severityLine(summary));
         printBox(lines);
+    }
+
+    private String severityLine(ScanSummary summary) {
+        return "Critical=" + style.red(String.valueOf(summary.critical()))
+                + "  High="   + style.red(String.valueOf(summary.high()))
+                + "  Medium=" + style.yellow(String.valueOf(summary.medium()))
+                + "  Low="    + style.green(String.valueOf(summary.low()));
     }
 
     private void printBox(List<String> lines) {
@@ -238,19 +266,19 @@ public final class ConsoleEventHandler {
         int width = 0;
         for (String s : lines) width = Math.max(width, visLen(s));
         width = Math.max(width, 40);
-        listener.getLogger().println(cyan(TL + H.repeat(width + 2) + TR));
+        listener.getLogger().println(style.cyan(TL + H.repeat(width + 2) + TR));
         for (String s : lines) {
             int pad = width - visLen(s);
             listener.getLogger().println(
-                    cyan(V + " ") + s + " ".repeat(Math.max(0, pad)) + cyan(" " + V));
+                    style.cyan(V + " ") + s + " ".repeat(Math.max(0, pad)) + style.cyan(" " + V));
         }
-        listener.getLogger().println(cyan(BL + H.repeat(width + 2) + BR));
+        listener.getLogger().println(style.cyan(BL + H.repeat(width + 2) + BR));
     }
 
     // ---- Tone helpers ----
 
-    private void info(String msg)  { listener.getLogger().println(cyan("› ") + msg); }
-    private void warn(String msg)  { listener.getLogger().println(yellow("[!] ") + msg); }
+    private void info(String msg)  { listener.getLogger().println(style.cyan("› ") + msg); }
+    private void warn(String msg)  { listener.getLogger().println(style.yellow("[!] ") + msg); }
     private void error(String msg) { listener.error(msg); }
 
     // ---- Elapsed-time formatter ----
@@ -276,16 +304,6 @@ public final class ConsoleEventHandler {
         long remainingSeconds = (long) (seconds % 60);
         return minutes + "m " + remainingSeconds + "s";
     }
-
-    // ---- ANSI helpers ----
-
-    private static final String RESET = "\u001B[0m";
-    private static String ansi(String code, String s) { return "\u001B[" + code + "m" + s + RESET; }
-    private static String bold(String s)   { return ansi("1", s); }
-    private static String red(String s)    { return ansi("31", s); }
-    private static String yellow(String s) { return ansi("33", s); }
-    private static String green(String s)  { return ansi("32", s); }
-    private static String cyan(String s)   { return ansi("36", s); }
 
     private static final java.util.regex.Pattern ANSI_RX =
             java.util.regex.Pattern.compile("\u001B\\[[;\\d]*m");

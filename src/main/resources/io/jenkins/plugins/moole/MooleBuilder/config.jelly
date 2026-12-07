@@ -3,7 +3,7 @@
   <f:section title="Invoke Moole Security task">
 
     <!-- When issues are found (radios bound to enum) -->
-    <f:entry title="When issues are found">
+    <f:entry title="When issues are found" help="${descriptor.getHelpFile('onIssuesFound')}">
       <f:radio name="onIssuesFound" value="CONTINUE"
                title="Let the build continue"
                checked="${instance == null or instance.onIssuesFound == null or instance.onIssuesFound.toString() == 'CONTINUE'}"/>
@@ -12,46 +12,39 @@
                checked="${instance != null and instance.onIssuesFound != null and instance.onIssuesFound.toString() == 'FAIL'}"/>
     </f:entry>
 
-    <!-- SCA severity threshold -->
-    <f:entry title="SCA severity threshold"
-             help="/plugin/moole-security-tool-jenkins/help-severity.html">
-      <f:select field="scaSeverityThreshold"/>
+    <f:entry title="SCA severity threshold" field="scaSeverityThreshold">
+      <f:select default="high"/>
     </f:entry>
 
-    <!-- SAST severity threshold -->
-    <f:entry title="SAST severity threshold"
-             help="/plugin/moole-security-tool-jenkins/help-severity.html">
-      <f:select field="sastSeverityThreshold"/>
+    <f:entry title="SAST severity threshold" field="sastSeverityThreshold">
+      <f:select default="high"/>
     </f:entry>
 
-    <!-- IaC severity threshold -->
-    <f:entry title="IaC severity threshold"
-             description="Applies when the build is set to fail on issues. Off: IaC findings are reported but never fail the build.">
-      <f:select field="iacSeverityThreshold"/>
+    <f:entry title="IaC severity threshold" field="iacSeverityThreshold">
+      <f:select default="off"/>
     </f:entry>
 
-    <f:entry title="Fail the build if errors occur">
-      <f:checkbox field="failBuildOnErrors"/>
+    <f:entry title="Fail the build if errors occur" field="failBuildOnErrors">
+      <f:checkbox default="true"/>
+    </f:entry>
+
+    <f:entry title="Colored console output" field="colorOutput">
+      <f:checkbox/>
     </f:entry>
 
     <!-- Moole API token credential -->
-    <f:entry title="API token">
-      <f:select field="credentialsId"/>
-      <f:help>
-        Add credentials in &lt;b&gt;Manage Jenkins &amp;#187; Credentials&lt;/b&gt;
-        as "Moole API Token".
-      </f:help>
+    <f:entry title="API token" field="credentialsId">
+      <f:select/>
     </f:entry>
 
     <!-- Project dropdown — populated from backend using the selected token -->
-    <f:entry title="Project">
-      <f:select field="projectId" fillDependsOn="credentialsId"/>
+    <f:entry title="Project" field="projectId">
+      <f:select fillDependsOn="credentialsId"/>
     </f:entry>
 
     <!-- Environment dropdown — populated from backend using token + project -->
-    <f:entry title="Environment">
-      <f:select field="environment" fillDependsOn="credentialsId projectId"/>
-      <f:help>Leave blank to default to &lt;b&gt;DEV&lt;/b&gt;.</f:help>
+    <f:entry title="Environment" field="environment">
+      <f:select fillDependsOn="credentialsId projectId"/>
     </f:entry>
 
   </f:section>

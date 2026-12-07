@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import hudson.FilePath;
+import hudson.ProxyConfiguration;
 import io.jenkins.plugins.moole.api.dto.ScanSubmitRequest;
 import io.jenkins.plugins.moole.api.dto.ScanSubmitResponse;
 import io.jenkins.plugins.moole.config.MooleProperties;
@@ -43,7 +44,8 @@ public final class MooleApiClient {
     public MooleApiClient(@NonNull Duration connectTimeout,
                           @NonNull Duration readTimeout,
                           @NonNull Duration streamTimeout) {
-        this.http = HttpClient.newBuilder().connectTimeout(connectTimeout).build();
+        // Honour Manage Jenkins » System » HTTP Proxy, as users behind corporate proxies need.
+        this.http = ProxyConfiguration.newHttpClientBuilder().connectTimeout(connectTimeout).build();
         this.readTimeout = readTimeout;
         this.streamTimeout = streamTimeout;
     }
