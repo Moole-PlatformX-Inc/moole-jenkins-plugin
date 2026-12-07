@@ -7,6 +7,7 @@ import com.cloudbees.plugins.credentials.domains.DomainRequirement;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.*;
 import hudson.model.*;
 import hudson.plugins.git.Branch;
@@ -19,6 +20,7 @@ import hudson.security.ACL;
 import hudson.tasks.BuildStepDescriptor;
 import hudson.tasks.Builder;
 import hudson.util.ListBoxModel;
+import hudson.util.Secret;
 import io.jenkins.plugins.moole.api.MooleApiClient;
 import io.jenkins.plugins.moole.api.MooleApiException;
 import io.jenkins.plugins.moole.api.WorkspaceArchiver;
@@ -27,6 +29,7 @@ import io.jenkins.plugins.moole.api.dto.ScanSubmitResponse;
 import io.jenkins.plugins.moole.config.MooleProperties;
 import io.jenkins.plugins.moole.credentials.MooleApiToken;
 import io.jenkins.plugins.moole.event.ConsoleEventHandler;
+import io.jenkins.plugins.moole.event.ConsoleStyle;
 import io.jenkins.plugins.moole.event.ScanState;
 import io.jenkins.plugins.moole.model.*;
 import jenkins.model.Jenkins;
@@ -40,6 +43,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -68,6 +73,8 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     private String iacSeverityThreshold;
     private boolean failBuildOnErrors = true;
     private IssuesAction onIssuesFound = IssuesAction.CONTINUE;
+    /** ANSI colors in the console; only readable with a plugin such as AnsiColor. */
+    private boolean colorOutput;
 
     @DataBoundConstructor
     public MooleBuilder() {}
@@ -84,6 +91,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     public String getIacSeverityThreshold()  { return iacSeverityThreshold != null ? iacSeverityThreshold : IAC_OFF; }
     public boolean isFailBuildOnErrors() { return failBuildOnErrors; }
     public IssuesAction getOnIssuesFound() { return onIssuesFound; }
+    public boolean isColorOutput() { return colorOutput; }
 
     // ---- Setters ----
     @DataBoundSetter
@@ -120,6 +128,10 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     public void setOnIssuesFound(IssuesAction onIssuesFound) {
         this.onIssuesFound = (onIssuesFound != null) ? onIssuesFound : IssuesAction.CONTINUE;
     }
+    @DataBoundSetter
+    public void setColorOutput(boolean colorOutput) {
+        this.colorOutput = colorOutput;
+    }
 
     private static String sanitizeSeverity(String v) {
         if (v == null) return "high";
@@ -152,10 +164,12 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
     // ============================================================
 
     @Override
-    public void perform(Run<?, ?> run, FilePath workspace, Launcher launcher, TaskListener listener)
+    public void perform(@NonNull Run<?, ?> run, @NonNull FilePath workspace, @NonNull EnvVars env,
+                        @NonNull Launcher launcher, @NonNull TaskListener listener)
             throws InterruptedException, IOException {
 
-        listener.getLogger().println(cyan("› ") + bold("Starting Moole Security Scanner…"));
+        ConsoleStyle style = new ConsoleStyle(colorOutput);
+        listener.getLogger().println(style.cyan("› ") + style.bold("Starting Moole Security Scanner…"));
 
         // --- 1. Validate config + resolve credentials ---
         if (credentialsId == null || credentialsId.isEmpty()) {
@@ -171,26 +185,23 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             throw new AbortException("[Moole] Could not find Moole API token with id: "
                     + credentialsId);
         }
+        CredentialsProvider.track(run, cred);
         String apiToken = cred.getSecret().getPlainText();
 
         // --- 2. Resolve repo metadata ---
-        RepoDetails repo = resolveRepoDetails(run, listener);
+        RepoDetails repo = resolveRepoDetails(run, env);
         listener.getLogger().println("[Moole] Repo   : " + nullSafe(repo.repoUrl()));
         listener.getLogger().println("[Moole] Branch : " + nullSafe(repo.branch()));
         listener.getLogger().println("[Moole] Commit : " + nullSafe(repo.commit()));
-
-        if (workspace == null) {
-            throw new AbortException("[Moole] No workspace available for scanning.");
-        }
 
         // --- 3. Archive workspace + run scan with try/finally cleanup ---
         FilePath tarball = null;
         ScanState state = new ScanState();
 
         try {
-            listener.getLogger().println(cyan("› ") + "Archiving workspace…");
+            listener.getLogger().println(style.cyan("› ") + "Archiving workspace…");
             tarball = WorkspaceArchiver.archive(workspace);
-            listener.getLogger().println(cyan("› ") + "Archive ready (" + tarball.length()
+            listener.getLogger().println(style.cyan("› ") + "Archive ready (" + tarball.length()
                     + " bytes compressed)");
 
             ScanSubmitRequest request = ScanSubmitRequest.forJenkins(
@@ -204,16 +215,14 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                     connectTimeout(), readTimeout(), streamTimeout());
 
             // --- 4. Submit ---
-
-
-            listener.getLogger().println(cyan("› ") + "Submitting scan…");
+            listener.getLogger().println(style.cyan("› ") + "Submitting scan…");
             ScanSubmitResponse submitResp = client.submitScan(uri("scanPath"), request, apiToken, tarball);
             long scanStartNanos = System.nanoTime();
-            listener.getLogger().println(cyan("› ") + "Scan accepted: scanId=" + submitResp.scanId());
+            listener.getLogger().println(style.cyan("› ") + "Scan accepted: scanId=" + submitResp.scanId());
             // --- 5. Stream SSE events ---
             URI eventsUri = MooleApiClient.defaultEventsUri(submitResp.scanId());
 
-            ConsoleEventHandler handler = new ConsoleEventHandler(listener, state, scanStartNanos);
+            ConsoleEventHandler handler = new ConsoleEventHandler(listener, state, scanStartNanos, style);
             client.streamEvents(eventsUri, apiToken, handler, state);
 
         } catch (MooleApiException e) {
@@ -232,11 +241,11 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return;
         } finally {
             // --- 6. Cleanup the agent-side tarball ---
-            cleanupTarball(tarball, listener);
+            cleanupTarball(tarball, listener, style);
         }
 
         // --- 7. Evaluate thresholds ---
-        evaluateAndReportThresholds(state, listener);
+        evaluateAndReportThresholds(state, listener, style);
     }
 
     /**
@@ -244,7 +253,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
      * When {@code onIssuesFound == FAIL} and either threshold is met, throws
      * {@link AbortException}.
      */
-    private void evaluateAndReportThresholds(ScanState state, TaskListener listener)
+    private void evaluateAndReportThresholds(ScanState state, TaskListener listener, ConsoleStyle style)
             throws AbortException {
         boolean shouldFail = (onIssuesFound == IssuesAction.FAIL);
 
@@ -257,11 +266,11 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                 && meetsThreshold(state.iacResult().get().scanSummary(), iacThreshold);
 
         if (!shouldFail) {
-            if (scaTriggered)  listener.getLogger().println(yellow("[!] ")
+            if (scaTriggered)  listener.getLogger().println(style.yellow("[!] ")
                     + "SCA threshold '" + scaSeverityThreshold + "' met (continuing as configured)");
-            if (sastTriggered) listener.getLogger().println(yellow("[!] ")
+            if (sastTriggered) listener.getLogger().println(style.yellow("[!] ")
                     + "SAST threshold '" + sastSeverityThreshold + "' met (continuing as configured)");
-            if (iacTriggered)  listener.getLogger().println(yellow("[!] ")
+            if (iacTriggered)  listener.getLogger().println(style.yellow("[!] ")
                     + "IaC threshold '" + iacThreshold + "' met (continuing as configured)");
             return;
         }
@@ -273,21 +282,21 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
 
         if (!reasons.isEmpty()) {
             String msg = "Threshold met: " + String.join(", ", reasons);
-            listener.getLogger().println(redBg("  FAIL  ") + " " + msg);
+            listener.getLogger().println(style.redBg("  FAIL  ") + " " + msg);
             throw new AbortException("[Moole] " + msg + ". Failing build.");
         }
 
-        listener.getLogger().println(green("✓ ") + "All thresholds passed.");
+        listener.getLogger().println(style.green("✓ ") + "All thresholds passed.");
     }
 
-    private static void cleanupTarball(FilePath tarball, TaskListener listener) {
+    private static void cleanupTarball(FilePath tarball, TaskListener listener, ConsoleStyle style) {
         if (tarball == null) return;
         try {
             if (tarball.exists()) tarball.delete();
         } catch (IOException | InterruptedException e) {
             // Tarball cleanup failure isn't worth failing the build over.
             LOG.log(Level.FINE, "Failed to delete workspace tarball: " + e.getMessage(), e);
-            listener.getLogger().println(yellow("[!] ")
+            listener.getLogger().println(style.yellow("[!] ")
                     + "Could not delete tarball " + tarball.getRemote() + ": " + e.getMessage());
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
         }
@@ -308,8 +317,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         return null;
     }
 
-    private RepoDetails resolveRepoDetails(Run<?, ?> run, TaskListener listener)
-            throws IOException, InterruptedException {
+    private RepoDetails resolveRepoDetails(Run<?, ?> run, EnvVars env) {
         String repoUrl = null, branch = null, commit = null;
 
         BuildData buildData = run.getAction(BuildData.class);
@@ -326,7 +334,6 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             }
         }
         if (repoUrl == null || branch == null || commit == null) {
-            EnvVars env = run.getEnvironment(listener);
             if (repoUrl == null) repoUrl = firstNonBlank(env.get("GIT_URL"),
                     env.get("GIT_URL_1"), env.get("GIT_URL_2"));
             if (branch == null)  branch = normalizeBranch(firstNonBlank(env.get("GIT_BRANCH"),
@@ -370,18 +377,10 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         };
     }
 
-    // ---- ANSI helpers (kept private — used only for non-handler output) ----
-    private static final String RESET = "\u001B[0m";
-    private static String ansi(String code, String s) { return "\u001B[" + code + "m" + s + RESET; }
-    private static String bold(String s)    { return ansi("1", s); }
-    private static String yellow(String s)  { return ansi("33", s); }
-    private static String green(String s)   { return ansi("32", s); }
-    private static String cyan(String s)    { return ansi("36", s); }
-    private static String redBg(String s)   { return ansi("41;1", s); }
     private static String nullSafe(String s) { return s == null ? "(none)" : s; }
 
     // ============================================================
-    // Descriptor (unchanged from Step 5)
+    // Descriptor
     // ============================================================
 
     @Symbol("mooleScan")
@@ -534,23 +533,33 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
 
         // ---- Other helpers ----
 
+        /**
+         * Resolves the selected token with the same visibility as the credentials dropdown:
+         * credentials available to {@code item}, or global ones when there is no item (the
+         * caller has already checked CONFIGURE / ADMINISTER).
+         */
         private MooleApiToken lookupToken(Item item, String credId) {
             List<DomainRequirement> dr = Collections.emptyList();
-            MooleApiToken cred = null;
-            if (item != null) {
-                cred = CredentialsMatchers.firstOrNull(
-                        CredentialsProvider.lookupCredentialsInItem(
-                                MooleApiToken.class, item, Jenkins.getAuthentication2(), dr),
-                        CredentialsMatchers.withId(credId));
+            List<MooleApiToken> available = item != null
+                    ? CredentialsProvider.lookupCredentialsInItem(MooleApiToken.class, item, ACL.SYSTEM2, dr)
+                    : CredentialsProvider.lookupCredentialsInItemGroup(
+                            MooleApiToken.class, Jenkins.get(), ACL.SYSTEM2, dr);
+            return CredentialsMatchers.firstOrNull(available, CredentialsMatchers.withId(credId));
+        }
+
+        /**
+         * Cache key for the project list: a hash of the token itself, not the credential ID.
+         * Folders can hold different credentials under the same ID, and a rotated token must
+         * not be answered from the old token's cached projects.
+         */
+        static String projectsCacheKey(Secret token) {
+            try {
+                byte[] digest = MessageDigest.getInstance("SHA-256")
+                        .digest(token.getPlainText().getBytes(StandardCharsets.UTF_8));
+                return HexFormat.of().formatHex(digest);
+            } catch (NoSuchAlgorithmException e) {
+                throw new IllegalStateException("SHA-256 not available", e);
             }
-            if (cred == null) {
-                cred = CredentialsMatchers.firstOrNull(
-                        CredentialsProvider.lookupCredentials(
-                                MooleApiToken.class, Jenkins.get(),
-                                ACL.SYSTEM, new DomainRequirement[0]),
-                        CredentialsMatchers.withId(credId));
-            }
-            return cred;
         }
 
         private void selectCurrent(ListBoxModel m, String current) {
@@ -576,7 +585,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         private List<ProjectWithEnvs> fetchProjectsAndEnvs(MooleApiToken cred)
                 throws LookupFailedException, InterruptedException {
 
-            String cacheKey = cred.getId();
+            String cacheKey = projectsCacheKey(cred.getSecret());
             long now = System.currentTimeMillis();
 
             CachedProjects cached = PROJECTS_CACHE.get(cacheKey);
@@ -584,7 +593,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                 return cached.data();
             }
 
-            HttpClient http = HttpClient.newBuilder()
+            HttpClient http = ProxyConfiguration.newHttpClientBuilder()
                     .connectTimeout(connectTimeout())
                     .build();
 
