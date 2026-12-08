@@ -134,7 +134,7 @@ mvn clean verify     # build, run the tests and SpotBugs
 mvn hpi:run          # start a local Jenkins with the plugin at http://localhost:8080/jenkins
 ```
 
-# Contributors
+#### Contributors
 
 moole-plugins
 
