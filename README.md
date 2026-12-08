@@ -134,6 +134,9 @@ mvn clean verify     # build, run the tests and SpotBugs
 mvn hpi:run          # start a local Jenkins with the plugin at http://localhost:8080/jenkins
 ```
 
+#Contributor
+moole-plugins
+
 ## Reporting issues
 
 Report bugs and feature requests in this repository's GitHub issues. Report security vulnerabilities privately through the [Jenkins security process](https://www.jenkins.io/security/reporting/).
