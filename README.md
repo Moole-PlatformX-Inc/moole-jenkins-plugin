@@ -14,7 +14,6 @@ Results appear in the build log, with a link to the full report in the Moole das
 
 ## Requirements
 
-- Jenkins 2.568.3 or newer, running on Java 21 or newer
 - A Moole account
 - The Jenkins controller needs outbound HTTPS access to Moole, either directly or through the proxy set under **Manage Jenkins → System → HTTP Proxy Configuration**
 
@@ -26,8 +25,6 @@ Results appear in the build log, with a link to the full report in the Moole das
 2. Search for **Moole Security**, select it, and click **Install**.
 
 The Git and Credentials plugins it needs are installed automatically.
-
-To install a `.hpi` file by hand instead, go to **Manage Jenkins → Plugins → Advanced settings**. Under **Deploy Plugin**, choose the file and click **Deploy**.
 
 ### 2. Create a Moole personal access token
 

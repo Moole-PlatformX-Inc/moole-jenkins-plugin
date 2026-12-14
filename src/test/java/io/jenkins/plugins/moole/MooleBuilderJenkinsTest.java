@@ -8,15 +8,22 @@ import hudson.console.ConsoleNote;
 import hudson.model.Fingerprint;
 import hudson.model.FreeStyleBuild;
 import hudson.model.FreeStyleProject;
+import hudson.model.Item;
 import hudson.model.Result;
 import hudson.util.ListBoxModel;
 import io.jenkins.plugins.moole.credentials.MooleApiToken;
+import jenkins.model.Jenkins;
+import net.sf.json.JSONArray;
+import net.sf.json.JSONObject;
+import org.htmlunit.html.DomNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -227,6 +234,81 @@ class MooleBuilderJenkinsTest {
         String log = ConsoleNote.removeNotes(JenkinsRule.getLog(j.buildAndAssertSuccess(p)));
 
         assertTrue(log.contains("\u001B[36m"), log);
+    }
+
+    @Test
+    void apiTokenFieldUsesTheCredentialsPicker() throws Exception {
+        FreeStyleProject p = j.createFreeStyleProject();
+        p.getBuildersList().add(new MooleBuilder());
+
+        String stepHtml;
+        try (JenkinsRule.WebClient wc = j.createWebClient()) {
+            // Only the Moole step's section: the Git SCM section on the same page has its own picker.
+            DomNode step = wc.getPage(p, "configure")
+                    .querySelector("[descriptorid='" + MooleBuilder.class.getName() + "']");
+            assertNotNull(step, "Moole step not found on the configure page");
+            stepHtml = step.asXml();
+        }
+
+        assertTrue(stepHtml.contains("credentials-select-control"), "API token field is not a credentials picker");
+    }
+
+    @Test
+    void readOnlyUserSeesOnlyTheSelectedToken() throws Exception {
+        addToken("moole", "token-1");
+        addToken("other", "token-2");
+        FreeStyleProject p = j.createFreeStyleProject();
+        allowReadOnly("reader");
+
+        assertEquals(List.of("moole"), fillAs("reader", p, "fillCredentialsIdItems", "credentialsId=moole"));
+    }
+
+    @Test
+    void readOnlyUserCannotQueryMooleWithAStoredToken() throws Exception {
+        addToken("moole", "token-1");
+        backend.withProject("token-1", "proj-1", "Payments API");
+        FreeStyleProject p = j.createFreeStyleProject();
+        allowReadOnly("reader");
+
+        List<String> projects = fillAs("reader", p, "fillProjectIdItems", "credentialsId=moole&projectId=proj-1");
+        List<String> envs = fillAs("reader", p, "fillEnvironmentItems",
+                "credentialsId=moole&projectId=proj-1&environment=env-1");
+
+        assertEquals(List.of("proj-1"), projects);
+        assertEquals(List.of("env-1"), envs);
+        assertTrue(backend.requests.isEmpty(), backend.requests.toString());
+    }
+
+    @Test
+    void readOnlyUserSeesSeverityOptions() throws Exception {
+        FreeStyleProject p = j.createFreeStyleProject();
+        allowReadOnly("reader");
+
+        assertEquals(List.of("low", "medium", "high", "critical"),
+                fillAs("reader", p, "fillScaSeverityThresholdItems", ""));
+        assertEquals(List.of("off", "low", "medium", "high", "critical"),
+                fillAs("reader", p, "fillIacSeverityThresholdItems", ""));
+    }
+
+    /** A user who can view jobs and their configuration, but not change it. */
+    private void allowReadOnly(String user) {
+        j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
+        j.jenkins.setAuthorizationStrategy(new MockAuthorizationStrategy()
+                .grant(Jenkins.READ, Item.READ, Item.EXTENDED_READ).everywhere().to(user));
+    }
+
+    /** Calls a dropdown's fill method over HTTP as {@code user}, the way the config page does; returns the option values. */
+    private List<String> fillAs(String user, Item item, String method, String query) throws Exception {
+        String url = item.getUrl() + "descriptorByName/" + MooleBuilder.class.getName() + "/" + method + "?" + query;
+        try (JenkinsRule.WebClient wc = j.createWebClient().login(user)) {
+            JSONArray options = JSONObject.fromObject(
+                    wc.goTo(url, "application/json").getWebResponse().getContentAsString()).getJSONArray("values");
+            List<String> values = new ArrayList<>();
+            for (int i = 0; i < options.size(); i++) {
+                values.add(options.getJSONObject(i).getString("value"));
+            }
+            return values;
+        }
     }
 
     /** Backend host that cannot resolve, so requests only succeed if they use the Jenkins proxy. */

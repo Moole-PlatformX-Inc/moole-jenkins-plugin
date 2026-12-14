@@ -405,8 +405,12 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
 
         public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item item,
                                                      @QueryParameter String credentialsId) {
-            checkPermission(item);
             StandardListBoxModel m = new StandardListBoxModel();
+            if (!canConfigure(item)) {
+                // Read-only viewers see the saved selection, not the other tokens.
+                String current = Util.fixEmpty(credentialsId);
+                return current == null ? m : m.includeCurrentValue(current);
+            }
             m.includeEmptyValue();
             if (item == null) return m.includeCurrentValue(credentialsId);
             m.includeMatchingAs(
@@ -420,18 +424,16 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return m;
         }
 
-        public ListBoxModel doFillScaSeverityThresholdItems(@AncestorInPath Item item) {
-            checkPermission(item);
+        // The severity lists are fixed, so anyone who can see the form may load them.
+        public ListBoxModel doFillScaSeverityThresholdItems() {
             return severityItems();
         }
 
-        public ListBoxModel doFillSastSeverityThresholdItems(@AncestorInPath Item item) {
-            checkPermission(item);
+        public ListBoxModel doFillSastSeverityThresholdItems() {
             return severityItems();
         }
 
-        public ListBoxModel doFillIacSeverityThresholdItems(@AncestorInPath Item item) {
-            checkPermission(item);
+        public ListBoxModel doFillIacSeverityThresholdItems() {
             ListBoxModel m = severityItems();
             m.add(0, new ListBoxModel.Option("Off (never fail the build)", IAC_OFF));
             return m;
@@ -449,10 +451,10 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         public ListBoxModel doFillProjectIdItems(@AncestorInPath Item item,
                                                  @QueryParameter String credentialsId,
                                                  @QueryParameter String projectId) {
-            checkPermission(item);
+            String current = Util.fixEmptyAndTrim(projectId);
+            if (!canConfigure(item)) return savedValueOnly(current);
 
             ListBoxModel m = new ListBoxModel();
-            String current = Util.fixEmptyAndTrim(projectId);
             m.add("— select —", "");
 
             String credId = Util.fixEmptyAndTrim(credentialsId);
@@ -483,10 +485,10 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
                                                    @QueryParameter String credentialsId,
                                                    @QueryParameter String projectId,
                                                    @QueryParameter String environment) {
-            checkPermission(item);
+            String current = Util.fixEmptyAndTrim(environment);
+            if (!canConfigure(item)) return savedValueOnly(current);
 
             ListBoxModel m = new ListBoxModel();
-            String current = Util.fixEmptyAndTrim(environment);
             m.add("— select —", "");
 
             String credId = Util.fixEmptyAndTrim(credentialsId);
@@ -522,13 +524,23 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return m;
         }
 
-        // ---- Permission helper ----
-        private static void checkPermission(Item item) {
-            if (item == null) {
-                Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-            } else {
-                item.checkPermission(Item.CONFIGURE);
-            }
+        // ---- Permission helpers ----
+
+        /**
+         * Whether the user may change this step: Item CONFIGURE, or ADMINISTER when there is no
+         * item. Users who can only view the form get the saved values and nothing else, so they
+         * can't list tokens or use a stored token to query Moole.
+         */
+        private static boolean canConfigure(Item item) {
+            return item == null
+                    ? Jenkins.get().hasPermission(Jenkins.ADMINISTER)
+                    : item.hasPermission(Item.CONFIGURE);
+        }
+
+        private static ListBoxModel savedValueOnly(String current) {
+            ListBoxModel m = new ListBoxModel();
+            if (current != null) m.add(new ListBoxModel.Option(current, current, true));
+            return m;
         }
 
         // ---- Other helpers ----
