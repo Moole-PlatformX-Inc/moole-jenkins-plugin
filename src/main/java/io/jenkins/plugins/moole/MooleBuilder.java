@@ -426,18 +426,22 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return m;
         }
 
-        // The severity lists are fixed, so anyone who can see the form may load them.
+        // The severity lists are fixed and hold nothing private, so they need no permission check.
+        // The suppressions tell the Jenkins Security Scan so.
         @POST
+        @SuppressWarnings("lgtm[jenkins/no-permission-check]")
         public ListBoxModel doFillScaSeverityThresholdItems() {
             return severityItems();
         }
 
         @POST
+        @SuppressWarnings("lgtm[jenkins/no-permission-check]")
         public ListBoxModel doFillSastSeverityThresholdItems() {
             return severityItems();
         }
 
         @POST
+        @SuppressWarnings("lgtm[jenkins/no-permission-check]")
         public ListBoxModel doFillIacSeverityThresholdItems() {
             ListBoxModel m = severityItems();
             m.add(0, new ListBoxModel.Option("Off (never fail the build)", IAC_OFF));
