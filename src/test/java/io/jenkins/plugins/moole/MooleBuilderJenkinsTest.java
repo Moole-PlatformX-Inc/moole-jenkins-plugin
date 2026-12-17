@@ -15,6 +15,8 @@ import io.jenkins.plugins.moole.credentials.MooleApiToken;
 import jenkins.model.Jenkins;
 import net.sf.json.JSONArray;
 import net.sf.json.JSONObject;
+import org.htmlunit.HttpMethod;
+import org.htmlunit.WebRequest;
 import org.htmlunit.html.DomNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +25,7 @@ import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.MockAuthorizationStrategy;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -290,6 +293,23 @@ class MooleBuilderJenkinsTest {
                 fillAs("reader", p, "fillIacSeverityThresholdItems", ""));
     }
 
+    @Test
+    void dropdownsOnlyAnswerPostRequests() throws Exception {
+        FreeStyleProject p = j.createFreeStyleProject();
+
+        try (JenkinsRule.WebClient wc = j.createWebClient()) {
+            wc.setThrowExceptionOnFailingStatusCode(false);
+            for (String method : List.of("fillCredentialsIdItems", "fillProjectIdItems", "fillEnvironmentItems",
+                    "fillScaSeverityThresholdItems", "fillSastSeverityThresholdItems",
+                    "fillIacSeverityThresholdItems")) {
+                WebRequest get = new WebRequest(new URL(j.getURL(), fillUrl(p, method, "")), HttpMethod.GET);
+                int status = wc.getPage(get).getWebResponse().getStatusCode();
+                // Stapler doesn't route a GET to a @POST method (404); 405 would be just as good.
+                assertTrue(status == 404 || status == 405, method + " answered a GET request with " + status);
+            }
+        }
+    }
+
     /** A user who can view jobs and their configuration, but not change it. */
     private void allowReadOnly(String user) {
         j.jenkins.setSecurityRealm(j.createDummySecurityRealm());
@@ -299,16 +319,21 @@ class MooleBuilderJenkinsTest {
 
     /** Calls a dropdown's fill method over HTTP as {@code user}, the way the config page does; returns the option values. */
     private List<String> fillAs(String user, Item item, String method, String query) throws Exception {
-        String url = item.getUrl() + "descriptorByName/" + MooleBuilder.class.getName() + "/" + method + "?" + query;
         try (JenkinsRule.WebClient wc = j.createWebClient().login(user)) {
+            WebRequest post = new WebRequest(new URL(j.getURL(), fillUrl(item, method, query)), HttpMethod.POST);
+            wc.addCrumb(post);
             JSONArray options = JSONObject.fromObject(
-                    wc.goTo(url, "application/json").getWebResponse().getContentAsString()).getJSONArray("values");
+                    wc.getPage(post).getWebResponse().getContentAsString()).getJSONArray("values");
             List<String> values = new ArrayList<>();
             for (int i = 0; i < options.size(); i++) {
                 values.add(options.getJSONObject(i).getString("value"));
             }
             return values;
         }
+    }
+
+    private static String fillUrl(Item item, String method, String query) {
+        return item.getUrl() + "descriptorByName/" + MooleBuilder.class.getName() + "/" + method + "?" + query;
     }
 
     /** Backend host that cannot resolve, so requests only succeed if they use the Jenkins proxy. */

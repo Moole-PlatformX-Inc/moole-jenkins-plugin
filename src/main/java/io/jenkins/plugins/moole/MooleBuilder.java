@@ -36,6 +36,7 @@ import jenkins.model.Jenkins;
 import jenkins.tasks.SimpleBuildStep;
 import org.jenkinsci.Symbol;
 import org.kohsuke.stapler.*;
+import org.kohsuke.stapler.verb.POST;
 
 import java.io.IOException;
 import java.net.URI;
@@ -403,6 +404,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return "Invoke Moole Security task";
         }
 
+        @POST
         public ListBoxModel doFillCredentialsIdItems(@AncestorInPath Item item,
                                                      @QueryParameter String credentialsId) {
             StandardListBoxModel m = new StandardListBoxModel();
@@ -425,14 +427,17 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
         }
 
         // The severity lists are fixed, so anyone who can see the form may load them.
+        @POST
         public ListBoxModel doFillScaSeverityThresholdItems() {
             return severityItems();
         }
 
+        @POST
         public ListBoxModel doFillSastSeverityThresholdItems() {
             return severityItems();
         }
 
+        @POST
         public ListBoxModel doFillIacSeverityThresholdItems() {
             ListBoxModel m = severityItems();
             m.add(0, new ListBoxModel.Option("Off (never fail the build)", IAC_OFF));
@@ -448,6 +453,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return m;
         }
 
+        @POST
         public ListBoxModel doFillProjectIdItems(@AncestorInPath Item item,
                                                  @QueryParameter String credentialsId,
                                                  @QueryParameter String projectId) {
@@ -481,6 +487,7 @@ public class MooleBuilder extends Builder implements SimpleBuildStep {
             return m;
         }
 
+        @POST
         public ListBoxModel doFillEnvironmentItems(@AncestorInPath Item item,
                                                    @QueryParameter String credentialsId,
                                                    @QueryParameter String projectId,
